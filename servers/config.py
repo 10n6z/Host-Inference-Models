@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import secrets
 import subprocess
+import threading
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from pathlib import Path
 from typing import Optional
@@ -149,12 +150,215 @@ if os.getenv("IMAGE_GPU_UUID") or os.getenv("VIDEO_GPU_UUID"):
     require_workload_gpu("VIDEO_GPU_UUID")
 
 
-def _free_all_cached_pipelines() -> int:
+_WEIGHT_SUFFIXES = (".safetensors", ".bin", ".ckpt", ".pth", ".gguf")
+
+# Weights are only part of the footprint: activations, the text encoder's
+# working set and the VAE decode buffer all sit on top. Measured against the
+# models on this host, ~1.4x weights is a workable floor for a normal
+# model-offload load, and below ~0.6x even sequential offload struggles.
+_NORMAL_LOAD_HEADROOM = 1.4
+_SEQUENTIAL_LOAD_HEADROOM = 0.6
+
+
+def _dir_weight_bytes(path: str) -> int:
+    """Weights directly in one component folder, counting each tensor once.
+
+    A component ships the same tensors in several formats (.safetensors and
+    .bin, sharded and not); summing all of them double-counts, so prefer
+    safetensors and fall back to the other formats only when absent.
+    """
+    try:
+        names = [n for n in os.listdir(path) if n.endswith(_WEIGHT_SUFFIXES)]
+    except OSError:
+        return 0
+    safetensors = [n for n in names if n.endswith(".safetensors")]
+    chosen = safetensors or names
+    total = 0
+    for name in chosen:
+        try:
+            total += os.path.getsize(os.path.join(path, name))
+        except OSError:
+            continue
+    return total
+
+
+def _model_weight_bytes(owner) -> int:
+    """Footprint proxy: the weights this pipeline will actually load.
+
+    Walking the whole folder is wrong -- several model directories also hold
+    loose alternative checkpoints (LTX keeps 0.9.7/0.9.8, dev/distilled and
+    fp8 variants side by side, 237GB in total). Counting those made the budget
+    check reject models that fit comfortably, so follow model_index.json and
+    count only the components of the pipeline being loaded.
+    """
+    path = getattr(owner, "model_path", None)
+    if not path or not os.path.isdir(path):
+        return 0
+
+    index_path = os.path.join(path, "model_index.json")
+    if os.path.isfile(index_path):
+        try:
+            import json
+
+            with open(index_path) as handle:
+                index = json.load(handle)
+        except Exception:
+            index = {}
+        total = 0
+        for name, value in index.items():
+            if name.startswith("_") or not isinstance(value, (list, tuple)):
+                continue
+            component_dir = os.path.join(path, name)
+            if os.path.isdir(component_dir):
+                total += _dir_weight_bytes(component_dir)
+        if total > 0:
+            return total
+
+    # Not a diffusers pipeline layout (a plain transformers checkpoint, say):
+    # count the top level only, never sibling directories.
+    return _dir_weight_bytes(path)
+
+
+def _free_vram_bytes() -> int:
+    """Memory this process can actually use for the next load.
+
+    mem_get_info() reports driver-level free memory, which excludes blocks
+    PyTorch has reserved but is no longer using -- memory the next allocation
+    would happily reuse. Counting only the driver's number makes the budget
+    look far tighter than it is and rejects models that would in fact fit, so
+    add back the reserved-but-unallocated slack.
+    """
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return 0
+        free, _total = torch.cuda.mem_get_info()
+        reusable = torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+        return int(free) + max(0, int(reusable))
+    except Exception:
+        return 0
+
+
+def _check_memory_budget(owner) -> None:
+    """Decide before loading whether this model can fit on the current device.
+
+    Without this the server only discovers a model does not fit by raising
+    CUDA OOM part-way through generation -- one model burned 936s of GPU time
+    before failing. Checking first turns that into either a slower load that
+    finishes, or an immediate, actionable error.
+    """
+    needed = _model_weight_bytes(owner)
+    if needed <= 0:
+        return  # Unknown footprint (remote weights, odd layout): proceed as before.
+    free = _free_vram_bytes()
+    if free <= 0:
+        return
+    gib = 1024 ** 3
+    try:
+        from runners import gpu_utils
+    except Exception:
+        gpu_utils = None
+
+    if free >= needed * _NORMAL_LOAD_HEADROOM:
+        if gpu_utils:
+            gpu_utils.set_prefer_sequential_offload(False)
+        return
+    if free >= needed * _SEQUENTIAL_LOAD_HEADROOM:
+        print(
+            f"memory budget: {free / gib:.1f}GiB free vs {needed / gib:.1f}GiB of weights; "
+            "loading with sequential offload"
+        )
+        if gpu_utils:
+            gpu_utils.set_prefer_sequential_offload(True)
+        return
+
+    # An estimate larger than the card itself means the measurement is wrong,
+    # not the model -- a stray checkpoint in the folder, a shared directory.
+    # Never let a bad estimate reject a model that has been running fine; try
+    # the load with sequential offload and let a real OOM speak for itself.
+    try:
+        import torch
+
+        _free, total = torch.cuda.mem_get_info()
+    except Exception:
+        total = 0
+    if total and needed > total:
+        print(
+            f"memory budget: estimate {needed / gib:.1f}GiB exceeds the card's "
+            f"{total / gib:.1f}GiB, so it is unreliable; attempting sequential offload anyway"
+        )
+        if gpu_utils:
+            gpu_utils.set_prefer_sequential_offload(True)
+        return
+    raise APIError(
+        "INSUFFICIENT_GPU_MEMORY",
+        f"Not enough GPU memory for this model: {needed / gib:.1f}GiB of weights "
+        f"need at least {needed * _SEQUENTIAL_LOAD_HEADROOM / gib:.1f}GiB free, "
+        f"but only {free / gib:.1f}GiB is available on this device.",
+        507,
+    )
+
+
+def _free_other_cached_pipelines(keep) -> int:
+    """Drop every cached pipeline except the runner about to generate.
+
+    Nothing evicts between *successful* generations, so cycling models leaves
+    one resident pipeline per model visited. That exhausts the card for later
+    models, and -- because the image and video GPUs are shared with
+    flux2_server and magi_server -- starves other processes' models too.
+    Keeping only the runner we are about to use holds VRAM at roughly one
+    pipeline, at the cost of a reload when a caller switches back.
+    """
+    return _free_all_cached_pipelines(keep=keep)
+
+
+def _detach_offload_hooks(pipe) -> None:
+    """Release accelerate's offload hooks before dropping a pipeline.
+
+    enable_model_cpu_offload() installs hooks that hold their own references to
+    the submodules, so setting runner.pipe = None frees the pipeline object
+    while accelerate keeps ~40GB of weights alive on the card. Detaching the
+    hooks first is what actually returns the memory.
+    """
+    if pipe is None:
+        return
+    for method in ("maybe_free_model_hooks", "remove_all_hooks"):
+        fn = getattr(pipe, method, None)
+        if fn is None:
+            continue
+        try:
+            fn()
+        except Exception:
+            pass
+    try:
+        import torch
+        from accelerate.hooks import remove_hook_from_module
+
+        components = getattr(pipe, "components", None)
+        if isinstance(components, dict):
+            for component in components.values():
+                if isinstance(component, torch.nn.Module):
+                    try:
+                        remove_hook_from_module(component, recurse=True)
+                    except Exception:
+                        continue
+    except Exception:
+        pass
+
+
+def _free_all_cached_pipelines(keep=None) -> int:
     """Drop every cached GPU pipeline so the next load starts clean.
 
     Runners cache their pipeline on self.pipe (or self.model) and never
     evict, so cycling through models eventually exhausts VRAM. Called when a
     CUDA-level failure is detected; the failed request is retried once after.
+
+    Also re-arms _set_least_loaded_cuda_device()'s one-time pin: with every
+    pipeline gone, the device it picked is no longer "in use" by anything, so
+    the retried request (and any cold loads after it) can rebalance onto
+    whichever GPU is actually least loaded now, instead of piling everything
+    back onto the same already-saturated device.
     """
     import gc
     import sys
@@ -164,8 +368,18 @@ def _free_all_cached_pipelines() -> int:
         if not name.startswith(("runners.", "routes.")) or module is None:
             continue
         for attr in vars(module).values():
+            if keep is not None and attr is keep:
+                continue
             for slot in ("pipe", "model", "tts"):
-                if hasattr(attr, slot) and getattr(attr, slot) is not None and hasattr(attr, "load"):
+                # Runners expose load_model(), not load(): matching only "load"
+                # freed nothing, so the OOM retry below re-ran against exactly
+                # the same full VRAM and every cycled model failed in turn.
+                if (
+                    hasattr(attr, slot)
+                    and getattr(attr, slot) is not None
+                    and (hasattr(attr, "load") or hasattr(attr, "load_model"))
+                ):
+                    _detach_offload_hooks(getattr(attr, slot))
                     setattr(attr, slot, None)
                     freed += 1
     gc.collect()
@@ -178,6 +392,9 @@ def _free_all_cached_pipelines() -> int:
                     torch.cuda.empty_cache()
     except Exception:
         pass
+    if freed:
+        global _least_loaded_cuda_device_pinned
+        _least_loaded_cuda_device_pinned = False
     return freed
 
 
@@ -186,14 +403,34 @@ def _is_cuda_failure(exc: Exception) -> bool:
     return any(marker in text for marker in _CUDA_FAILURE_MARKERS)
 
 
+_least_loaded_cuda_device_pinned = False
+
+
 def _set_least_loaded_cuda_device() -> None:
     """Point the default 'cuda' device at the GPU with the most free memory.
 
     Runners load with .to('cuda'), which resolves to the current device
     (default 0). GPU 0 is often crowded by other tenants on this shared host,
-    so rebind before each generation. Already-cached pipelines keep their
-    explicit device and are unaffected.
+    so rebind before the first generation this process handles.
+
+    Only runs once per process (guarded by the module-level flag below), not
+    once per request. _run_with_timeout submits each request to a brand-new
+    ThreadPoolExecutor thread, so calling torch.cuda.set_device() on every
+    request rebinds the *ambient* current device out from under any
+    already-loaded, accelerate-CPU-offloaded pipeline: those pipelines'
+    offload hooks resolve their execution device from torch.cuda.current_device()
+    at generate() time, not from the device they were originally loaded on. A
+    later request picking a different "least loaded" GPU then makes the
+    pipeline try to materialize its offloaded (meta) weights onto a device it
+    was never dispatched to, raising "weight is on the meta device" /
+    "Cannot copy out of meta tensor" -- reproduced across every diffusers-based
+    image and video model on this host. Pinning once keeps every already-cached
+    pipeline's device stable for the lifetime of the process, matching what
+    this function's callers already assume.
     """
+    global _least_loaded_cuda_device_pinned
+    if _least_loaded_cuda_device_pinned:
+        return
     try:
         import torch
 
@@ -206,6 +443,8 @@ def _set_least_loaded_cuda_device() -> None:
         torch.cuda.set_device(max(free_by_device)[1])
     except Exception:
         pass
+    finally:
+        _least_loaded_cuda_device_pinned = True
 
 
 def _set_workload_cuda_device(env_name: str) -> None:
@@ -219,6 +458,16 @@ def _set_workload_cuda_device(env_name: str) -> None:
     torch.cuda.set_device(device_index)
 
 
+# Multiple concurrent /generate requests each get their own ThreadPoolExecutor
+# thread here, so without serialization they run truly in parallel and
+# compete for the same handful of GPUs -- observed causing CUDA OOM, tensor
+# device mismatches, and outright crashes (\"stack expects a non-empty
+# TensorList\") on heavy models like the 14B Wan variants. One generation at
+# a time keeps every request's view of \"the GPU\" consistent; concurrent
+# requests simply queue.
+_generation_lock = threading.Lock()
+
+
 def _run_with_timeout(
     func,
     *args,
@@ -227,11 +476,19 @@ def _run_with_timeout(
     **kwargs,
 ):
     def _target():
-        if gpu_uuid_env:
-            _set_workload_cuda_device(gpu_uuid_env)
-        else:
-            _set_least_loaded_cuda_device()
-        return func(*args, **kwargs)
+        with _generation_lock:
+            if gpu_uuid_env:
+                _set_workload_cuda_device(gpu_uuid_env)
+            else:
+                _set_least_loaded_cuda_device()
+            owner = getattr(func, "__self__", None)
+            if owner is not None:
+                _free_other_cached_pipelines(owner)
+                # Check after eviction, so the budget reflects the memory this
+                # request will actually have rather than what the last model
+                # left behind.
+                _check_memory_budget(owner)
+            return func(*args, **kwargs)
 
     def _submit_once():
         with ThreadPoolExecutor(max_workers=1) as executor:

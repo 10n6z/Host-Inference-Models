@@ -22,7 +22,7 @@ workloads:
     co_residency_group: vision-gpu-1
   video-generation:
     allowed_gpu_uuids:
-      - GPU-c808af26-9750-cfe0-9b8a-b18871c6cfed
+      - GPU-b8a1d704-80b3-37f8-c2ed-e764700c5326
     allowed_process_patterns:
       - host-models
       - framepack

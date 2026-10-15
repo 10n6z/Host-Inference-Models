@@ -255,8 +255,10 @@ def models(claims: GatewayClaims = Depends(require_gateway_scope)):
     models = [
         model
         for model in _models_payload()
-        if model["id"] in claims.permitted_model_ids
-        and model["task"] in claims.permitted_tasks
+        # Discovery is scoped by task, not by model id: listing what this
+        # gateway can run is a different privilege from being allowed to run
+        # it. Generation stays gated per model by require_model_scope.
+        if model["task"] in claims.permitted_tasks
     ]
     service_names = {model["service"] for model in models if model.get("service")}
     return {

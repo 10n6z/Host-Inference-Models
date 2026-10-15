@@ -18,6 +18,10 @@ class CogVideoX15Runner:
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA is not available. CogVideoX 1.5 5B needs GPU inference.")
         self.pipe = CogVideoXPipeline.from_pretrained(self.model_path, torch_dtype=torch.bfloat16, local_files_only=True, **({"device_map": "balanced"} if has_multiple_cuda_devices() else {}))
+        # Offload mode is chosen by config._check_memory_budget, which knows
+        # how much of the card is actually free. Forcing sequential offload
+        # here made a run take 5.6 hours on a card that had room for the
+        # normal path.
         maybe_enable_multi_gpu(self.pipe)
         return self.pipe
 

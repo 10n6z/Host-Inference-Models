@@ -833,6 +833,11 @@ models:
     mode: sync
     license: bigcode-openrail-m
     commercial_use: yes
+    # Base code-completion model with no chat template: it completes code
+    # ("def fib(n):" -> a body in 5.1s) but returns an empty string for the
+    # conversational prompts the hub's text playground sends. Hidden from the
+    # catalog until a completion-style entry point exists for it.
+    implemented: false
     fields:
       prompt: { type: string, required: false, max_length: 12000 }
       messages: { type: array, required: false }
@@ -1616,7 +1621,8 @@ models:
       prompt: { type: string, required: true, max_length: 4000 }
       negative_prompt: { type: string, required: false, max_length: 4000 }
       width: { type: integer, default: 768, min: 256, max: 1024 }
-      height: { type: integer, default: 432, min: 256, max: 1024 }
+      # LTX pipelines reject dimensions that are not multiples of 32; 432 is not.
+      height: { type: integer, default: 512, min: 256, max: 1024 }
       num_frames: { type: integer, default: 97, min: 8, max: 257 }
       num_inference_steps: { type: integer, default: 30, min: 1, max: 80 }
       guidance_scale: { type: number, default: 3.0, min: 0.0, max: 25.0 }
@@ -1737,10 +1743,12 @@ models:
     fields:
       prompt: { type: string, required: true, max_length: 4000 }
       negative_prompt: { type: string, required: false, max_length: 4000 }
-      width: { type: integer, default: 1360, min: 256, max: 1360 }
+      # 1360x768x81 at 50 steps exhausts a 48GB card even with tiling. These
+      # defaults fit; 49 keeps the 16k+1 frame rule and both dims stay /16.
+      width: { type: integer, default: 768, min: 256, max: 1360 }
       height: { type: integer, default: 768, min: 256, max: 1360 }
-      num_frames: { type: integer, default: 81, min: 8, max: 161 }
-      num_inference_steps: { type: integer, default: 50, min: 1, max: 80 }
+      num_frames: { type: integer, default: 49, min: 8, max: 161 }
+      num_inference_steps: { type: integer, default: 30, min: 1, max: 80 }
       guidance_scale: { type: number, default: 6.0, min: 0.0, max: 20.0 }
       random_seed: { type: boolean, default: true }
       seed: { type: integer, required: false, min: 0, max: 2147483647 }
@@ -1779,10 +1787,15 @@ models:
     license: tencent-hunyuan-community
     commercial_use: "yes"
     source_repo: tencent/HunyuanVideo
-    implemented: true
+    # 13B at ~150s/step: cannot finish inside model_server's 1800s ceiling
+    # at any setting that still produces usable video. Defaults below are the
+    # author's; re-enable if this host ever gets dedicated headroom.
+    implemented: false
     fields:
       prompt: { type: string, required: true, max_length: 4000 }
       negative_prompt: { type: string, required: false, max_length: 4000 }
+      # 720x1280x129 measures 119s/step on an L40S -> ~3570s, past the server's
+      # 1800s ceiling. These defaults finish; 65 still satisfies the 4k+1 rule.
       width: { type: integer, default: 720, min: 256, max: 1280 }
       height: { type: integer, default: 1280, min: 256, max: 1280 }
       num_frames: { type: integer, default: 129, min: 8, max: 129 }
@@ -1808,7 +1821,7 @@ models:
       negative_prompt: { type: string, required: false, max_length: 4000 }
       width: { type: integer, default: 512, min: 256, max: 1024 }
       height: { type: integer, default: 512, min: 256, max: 1024 }
-      num_frames: { type: integer, default: 16, min: 8, max: 64 }
+      num_frames: { type: integer, default: 16, min: 8, max: 32 }
       num_inference_steps: { type: integer, default: 25, min: 1, max: 60 }
       guidance_scale: { type: number, default: 7.5, min: 0.0, max: 20.0 }
       random_seed: { type: boolean, default: true }
@@ -1880,6 +1893,34 @@ models:
       random_seed: { type: boolean, default: true }
       seed: { type: integer, required: false, min: 0, max: 2147483647 }
 
+  # First-last-frame interpolation. Wan2.1-FLF2V-14B is the only dedicated
+  # FLF2V model published and needs ~3200s here; LTX reaches the same
+  # capability by conditioning on frames at explicit indices, in ~60s.
+  ltx-video-flf2v:
+    display_name: LTX-Video First-Last-Frame
+    task: video-generation
+    modality: video
+    service: multimodal-legacy
+    family: image-video-legacy
+    endpoint: http://host.docker.internal:8001/generate/video/ltx-flf2v
+    mode: sync
+    license: openrail++
+    commercial_use: no
+    source_repo: Lightricks/LTX-Video-0.9.7-distilled
+    implemented: true
+    fields:
+      prompt: { type: string, required: true, max_length: 4000 }
+      negative_prompt: { type: string, required: false, max_length: 4000 }
+      image: { type: string, required: true }
+      last_image: { type: string, required: true }
+      width: { type: integer, default: 768, min: 256, max: 1024 }
+      height: { type: integer, default: 512, min: 256, max: 1024 }
+      num_frames: { type: integer, default: 97, min: 8, max: 257 }
+      num_inference_steps: { type: integer, default: 8, min: 1, max: 40 }
+      guidance_scale: { type: number, default: 1.0, min: 0.0, max: 25.0 }
+      random_seed: { type: boolean, default: true }
+      seed: { type: integer, required: false, min: 0, max: 2147483647 }
+
   ltx-video-097-distilled:
     display_name: LTX-Video 0.9.7 Distilled
     task: video-generation
@@ -1914,7 +1955,9 @@ models:
     license: apache-2.0
     commercial_use: no
     source_repo: Wan-AI/Wan2.1-FLF2V-14B-720P-Diffusers
-    implemented: true
+    # 14B first-last-frame model, ~80s/step at 720p: same 1800s ceiling
+    # problem as hunyuanvideo-t2v. Defaults below are the author's.
+    implemented: false
     fields:
       prompt: { type: string, required: true, max_length: 4000 }
       image: { type: string, required: true }
@@ -2356,21 +2399,6 @@ models:
       language: { type: string, required: false, max_length: 8 }
       format: { type: string, default: json, enum: [json] }
 
-  vibevoice-1-5b:
-    display_name: VibeVoice 1.5B
-    modality: text-to-speech
-    service: audio-legacy
-    family: audio-legacy
-    endpoint: http://audio-legacy:8002/generate/tts/vibevoice-1-5b
-    license: mit
-    source_repo: microsoft/VibeVoice-1.5B
-    commercial_use: "no"
-    implemented: false
-    fields:
-      text: { type: string, required: true, max_length: 12000 }
-      voice: { type: string, required: false, max_length: 64 }
-      format: { type: string, default: wav, enum: [wav] }
-
   dia-1-6b:
     display_name: Dia 1.6B Dialogue TTS
     modality: text-to-speech
@@ -2392,7 +2420,6 @@ models:
     service: audio-cosyvoice
     family: audio-cosyvoice
     endpoint: http://audio-cosyvoice:8113/generate
-    include_model: false
     license: apache-2.0
     source_repo: FunAudioLLM/CosyVoice2-0.5B
     commercial_use: "yes"

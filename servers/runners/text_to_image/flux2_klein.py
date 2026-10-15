@@ -48,20 +48,38 @@ class Flux2KleinRunner:
     ) -> str:
         pipe = self.load()
 
-        generator = None
-        if seed is not None:
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-            generator = torch.Generator(device=device).manual_seed(int(seed))
+        # enable_model_cpu_offload() keeps the pipeline's nominal device as
+        # "cpu" (weights page onto GPU per-submodule only during forward).
+        # Passing generator=None hits a diffusers code path for this
+        # pipeline that still ends up mixing cuda:0/cpu tensors internally,
+        # so always build an explicit CPU generator -- with a random seed
+        # when the caller didn't ask for a specific one -- rather than ever
+        # passing None.
+        effective_seed = int(seed) if seed is not None else int.from_bytes(os.urandom(4), "big")
+        generator = torch.Generator(device="cpu").manual_seed(effective_seed)
 
-        image = pipe(
-            prompt=prompt,
-            width=int(width),
-            height=int(height),
-            num_inference_steps=int(steps),
-            guidance_scale=float(guidance_scale),
-            generator=generator,
-            num_images_per_prompt=int(num_images),
-        ).images[0]
+        try:
+            image = pipe(
+                prompt=prompt,
+                width=int(width),
+                height=int(height),
+                num_inference_steps=int(steps),
+                guidance_scale=float(guidance_scale),
+                generator=generator,
+                num_images_per_prompt=int(num_images),
+            ).images[0]
+        except Exception:
+            # An OOM part-way through offload leaves submodules stranded across
+            # cuda:0 and cpu, and the cached pipeline stays broken for every
+            # later request ("Expected all tensors to be on the same device").
+            # Drop it so the next call reloads cleanly instead of failing
+            # forever until someone restarts the server.
+            self.pipe = None
+            try:
+                torch.cuda.empty_cache()
+            except Exception:
+                pass
+            raise
 
         image.save(output_path)
         return output_path

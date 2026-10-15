@@ -29,7 +29,20 @@ class QwenImageEditRunner:
             torch_dtype=torch.bfloat16,
             local_files_only=True,
         )
-        self.pipe.enable_model_cpu_offload(gpu_id=0)
+        # A 20B edit model on a GPU shared with flux2_server and magi_server
+        # OOMs even with tiling, so keep only the active submodule resident.
+        if hasattr(self.pipe, "enable_sequential_cpu_offload"):
+            self.pipe.enable_sequential_cpu_offload(gpu_id=0)
+        else:
+            self.pipe.enable_model_cpu_offload(gpu_id=0)
+        # Tiling additionally caps peak decode memory.
+        for method in ("enable_vae_tiling", "enable_vae_slicing", "enable_attention_slicing"):
+            fn = getattr(self.pipe, method, None)
+            if fn is not None:
+                try:
+                    fn()
+                except Exception as exc:  # noqa: BLE001
+                    print(f"{method} unavailable on QwenImageEditPlusPipeline: {exc}")
         self.pipe.set_progress_bar_config(disable=True)
 
         return self.pipe
@@ -48,10 +61,12 @@ class QwenImageEditRunner:
     ) -> str:
         pipe = self.load()
 
-        generator = None
-        if seed is not None:
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-            generator = torch.Generator(device=device).manual_seed(int(seed))
+        # Always build an explicit CPU generator (never pass None) -- with
+        # enable_model_cpu_offload(), passing generator=None can still hit a
+        # diffusers code path that mixes cuda:0/cpu tensors internally for
+        # this pipeline family (confirmed on flux2_klein, same pattern).
+        effective_seed = int(seed) if seed is not None else int.from_bytes(os.urandom(4), "big")
+        generator = torch.Generator(device="cpu").manual_seed(effective_seed)
 
         with torch.inference_mode():
             image = pipe(

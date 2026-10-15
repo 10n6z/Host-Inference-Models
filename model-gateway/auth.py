@@ -45,9 +45,11 @@ def _decode_json(segment: str) -> dict[str, object]:
     return value
 
 
-def _string_list(value: object) -> tuple[str, ...]:
-    if not isinstance(value, list) or not value or not all(
-        isinstance(item, str) and item for item in value
+def _string_list(value: object, *, allow_empty: bool = False) -> tuple[str, ...]:
+    if (
+        not isinstance(value, list)
+        or (not value and not allow_empty)
+        or not all(isinstance(item, str) and item for item in value)
     ):
         raise GatewayAuthError(401, "GATEWAY_TOKEN_INVALID")
     return tuple(value)
@@ -89,7 +91,9 @@ def verify_gateway_jwt(token: str, secret: str) -> GatewayClaims:
         user_id=payload["userId"],
         tenant_id=payload["tenantId"],
         permitted_tasks=_string_list(payload.get("permittedTasks")),
-        permitted_model_ids=_string_list(payload.get("permittedModelIds")),
+        permitted_model_ids=_string_list(
+            payload.get("permittedModelIds"), allow_empty=True
+        ),
         job_id=job_id,
     )
 

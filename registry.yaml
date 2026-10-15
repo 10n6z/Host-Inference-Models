@@ -2135,20 +2135,6 @@ models:
       language: { type: string, required: false, max_length: 8 }
       format: { type: string, default: json, enum: [json] }
 
-  vibevoice-1-5b:
-    display_name: VibeVoice 1.5B
-    modality: text-to-speech
-    service: audio-legacy
-    family: audio-legacy
-    endpoint: http://audio-legacy:8002/generate/tts/vibevoice-1-5b
-    license: mit
-    source_repo: microsoft/VibeVoice-1.5B
-    commercial_use: "no"
-    implemented: false
-    fields:
-      text: { type: string, required: true, max_length: 12000 }
-      voice: { type: string, required: false, max_length: 64 }
-      format: { type: string, default: wav, enum: [wav] }
 
   dia-1-6b:
     display_name: Dia 1.6B Dialogue TTS

@@ -1,7 +1,6 @@
 import os
 import torch
 from diffusers import FluxPipeline
-from runners.gpu_utils import has_multiple_cuda_devices, maybe_enable_multi_gpu
 
 
 class FluxSchnellRunner:
@@ -13,20 +12,11 @@ class FluxSchnellRunner:
         if self.pipe is not None:
             return self.pipe
 
-        if has_multiple_cuda_devices():
-            self.pipe = FluxPipeline.from_pretrained(
-                os.getenv("FLUX_MODEL_PATH"),
-                torch_dtype=torch.bfloat16,
-                local_files_only=True,
-                device_map="balanced",
-            )
-        else:
-            self.pipe = FluxPipeline.from_pretrained(
-                os.getenv("FLUX_MODEL_PATH"),
-                torch_dtype=torch.bfloat16,
-                local_files_only=True,
-            )
-            maybe_enable_multi_gpu(self.pipe)
+        self.pipe = FluxPipeline.from_pretrained(
+            os.getenv("FLUX_MODEL_PATH"),
+            torch_dtype=torch.bfloat16,
+            local_files_only=True,
+        ).to("cuda")
 
         return self.pipe
 

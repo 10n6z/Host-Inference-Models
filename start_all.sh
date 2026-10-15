@@ -8,9 +8,9 @@ PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-http://localhost:9000}"
 GATEWAY_PUBLIC_BASE_URL="${GATEWAY_PUBLIC_BASE_URL:-http://localhost:9000}"
 GATEWAY_TIMEOUT_SECONDS="${GATEWAY_TIMEOUT_SECONDS:-3600}"
 INFERENCE_TIMEOUT_SECONDS="${INFERENCE_TIMEOUT_SECONDS:-3600}"
-CUDA_VISIBLE_DEVICES_DEFAULT="${CUDA_VISIBLE_DEVICES_DEFAULT:-0,1,2,3}"
+CUDA_VISIBLE_DEVICES_DEFAULT="${CUDA_VISIBLE_DEVICES_DEFAULT:-0,1,3}"
 IMAGE_GPU_UUID="GPU-abffce46-a266-a0b8-8f86-e40d19fd546e"
-VIDEO_GPU_UUID="GPU-c808af26-9750-cfe0-9b8a-b18871c6cfed"
+VIDEO_GPU_UUID="GPU-b8a1d704-80b3-37f8-c2ed-e764700c5326"
 MODEL_SERVER_CUDA_VISIBLE_DEVICES_DEFAULT="${IMAGE_GPU_UUID},${VIDEO_GPU_UUID}"
 
 mkdir -p "$LOG_DIR" "$OUTPUT_ROOT"
@@ -83,7 +83,7 @@ start_tmux "flux2-server" "source \"$(conda info --base)/etc/profile.d/conda.sh\
 start_tmux "magi-server" "source \"$HOME/miniconda3/etc/profile.d/conda.sh\" && conda activate host-magi && cd \"$SCRIPT_DIR/servers\" && export OUTPUT_ROOT=\"$OUTPUT_ROOT\" HF_HOME=\"${HF_HOME:-/gpt-lab/long/hf-cache}\" MAGI_ROOT=\"${MAGI_ROOT:-/gpt-lab/long/repos/MAGI-1}\" MAGI_PUBLIC_BASE_URL=\"$PUBLIC_BASE_URL\" TMPDIR=\"${TMPDIR:-/gpt-lab/long/tmp}\" TRITON_CACHE_DIR=\"${TRITON_CACHE_DIR:-/gpt-lab/long/tmp/triton}\" LIBRARY_PATH=\"/gpt-lab/long/lib:\${LIBRARY_PATH:-}\" CUDA_VISIBLE_DEVICES=\"${MAGI_CUDA_VISIBLE_DEVICES:-0}\" && exec uvicorn magi_server:app --host 0.0.0.0 --port 8016 2>&1 | tee -a \"$LOG_DIR/magi-server.log\""
 
 if [[ -d "${FRAMEPACK_ROOT:-/gpt-lab/long/repos/FramePack}" ]]; then
-  start_tmux "framepack-server" "source \"/home/long/miniconda3/etc/profile.d/conda.sh\" && conda activate /gpt-lab/long/conda/envs/host-framepack && cd \"${FRAMEPACK_ROOT:-/gpt-lab/long/repos/FramePack}\" && export OUTPUT_ROOT=\"$OUTPUT_ROOT\" HF_HOME=\"${HF_HOME:-/gpt-lab/long/hf-cache}\" HF_HUB_CACHE=\"${HF_HUB_CACHE:-/gpt-lab/long/hf-cache/hub}\" FRAMEPACK_PUBLIC_BASE_URL=\"$PUBLIC_BASE_URL\" CUDA_VISIBLE_DEVICES=\"${FRAMEPACK_CUDA_VISIBLE_DEVICES:-2}\" && exec uvicorn framepack_server:app --host 0.0.0.0 --port 8012 2>&1 | tee -a \"$LOG_DIR/framepack-server.log\""
+  start_tmux "framepack-server" "source \"/home/long/miniconda3/etc/profile.d/conda.sh\" && conda activate /gpt-lab/long/conda/envs/host-framepack && cd \"${FRAMEPACK_ROOT:-/gpt-lab/long/repos/FramePack}\" && export OUTPUT_ROOT=\"$OUTPUT_ROOT\" HF_HOME=\"${HF_HOME:-/gpt-lab/long/hf-cache}\" HF_HUB_CACHE=\"${HF_HUB_CACHE:-/gpt-lab/long/hf-cache/hub}\" FRAMEPACK_PUBLIC_BASE_URL=\"$PUBLIC_BASE_URL\" CUDA_VISIBLE_DEVICES=\"${FRAMEPACK_CUDA_VISIBLE_DEVICES:-3}\" && exec uvicorn framepack_server:app --host 0.0.0.0 --port 8012 2>&1 | tee -a \"$LOG_DIR/framepack-server.log\""
 else
   echo "FramePack root missing; skipped framepack-server"
 fi

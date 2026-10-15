@@ -54,6 +54,7 @@ from runners.text_to_video.zeroscope_runner import ZeroscopeRunner
 from runners.text_to_video.skyreels_v2_df_13b_runner import SkyReelsV2DF13BRunner
 from runners.text_to_video.wan_t2v_14b_runner import WanT2V14BRunner
 from runners.text_to_video.wan_t2v_runner import WanT2VRunner
+from runners.text_to_video.ltx_flf2v_runner import LTXFLF2VRunner
 
 router = APIRouter()
 _run_with_timeout = partial(
@@ -77,6 +78,7 @@ wan22_t2v_runner = Wan22T2VRunner()
 zeroscope_runner = ZeroscopeRunner()
 wan_i2v_14b_runner = WanI2V14BRunner()
 wan_flf2v_14b_runner = WanFLF2V14BRunner()
+ltx_flf2v_runner = LTXFLF2VRunner()
 animatediff_v3_runner = AnimateDiffV3Runner()
 
 
@@ -230,6 +232,18 @@ class WanFLF2V14BRequest(WanI2V14BRequest):
     width: int = Field(1280, ge=VIDEO_MIN_SIZE, le=1280, multiple_of=VIDEO_SIZE_STEP)
     height: int = Field(720, ge=VIDEO_MIN_SIZE, le=1280, multiple_of=VIDEO_SIZE_STEP)
     guidance_scale: float = Field(5.5, ge=0.0, le=20.0)
+
+
+class LTXFLF2VRequest(WanI2V14BRequest):
+    """First-last-frame request for LTX. Distilled LTX runs at 8 steps with
+    guidance 1.0; dimensions must be multiples of 32 like every LTX pipeline."""
+
+    last_image: str = Field(..., min_length=1)
+    width: int = Field(768, ge=VIDEO_MIN_SIZE, le=1024, multiple_of=32)
+    height: int = Field(512, ge=VIDEO_MIN_SIZE, le=1024, multiple_of=32)
+    num_frames: int = Field(97, ge=8, le=257)
+    num_inference_steps: int = Field(8, ge=1, le=40)
+    guidance_scale: float = Field(1.0, ge=0.0, le=25.0)
 
 
 class AnimateDiffV3Request(VideoRequestBase):
@@ -775,6 +789,11 @@ def generate_wan_i2v_14b(req: WanI2V14BRequest):
 @router.post("/generate/video/wan-flf2v-14b")
 def generate_wan_flf2v_14b(req: WanFLF2V14BRequest):
     return _video_i2v_generate(wan_flf2v_14b_runner, "wan21-flf2v-14b-720p", req, fps=16)
+
+
+@router.post("/generate/video/ltx-flf2v")
+def generate_ltx_flf2v(req: LTXFLF2VRequest):
+    return _video_i2v_generate(ltx_flf2v_runner, "ltx-video-flf2v", req, fps=24)
 
 
 @router.post("/generate/video/animatediff")
