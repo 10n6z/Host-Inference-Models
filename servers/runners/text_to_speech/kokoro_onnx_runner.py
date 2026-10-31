@@ -15,6 +15,7 @@ class KokoroONNXRunner:
             os.getenv("HF_MODELS_ROOT", "models/hf")
         ) / "onnx-community--Kokoro-82M-v1.0-ONNX"
         self.session = None
+        self.g2p = None
         self.tokenizer = None
         self.voices = None
         self.sample_rate = 24000
@@ -32,7 +33,11 @@ class KokoroONNXRunner:
         if not onnx_path.exists():
             raise FileNotFoundError(f"No ONNX model found in {self.model_dir / 'onnx'}")
 
-        self.session = ort.InferenceSession(str(onnx_path))
+        # ORT sizes its pool to the node's cores, not the pod's CPU limit, and
+        # thrashes under the quota; match OMP_NUM_THREADS instead.
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = int(os.getenv("OMP_NUM_THREADS", "0"))
+        self.session = ort.InferenceSession(str(onnx_path), options)
 
         voices_path = self.model_dir / "voices-v1.0.bin"
         if voices_path.exists():
@@ -58,9 +63,12 @@ class KokoroONNXRunner:
     def _phonemize(self, text: str) -> str:
         """Convert text to phonemes using kokoro's pipeline."""
         try:
-            from kokoro import KPipeline
-            pipeline = KPipeline(lang_code="a")
-            result = pipeline.g2p(text)
+            if self.g2p is None:
+                from kokoro import KPipeline
+                # model=False: G2P only. The default also loads the PyTorch
+                # Kokoro model, which made every request take minutes on CPU.
+                self.g2p = KPipeline(lang_code="a", model=False)
+            result = self.g2p.g2p(text)
             if isinstance(result, tuple):
                 return result[0]
             return str(result)

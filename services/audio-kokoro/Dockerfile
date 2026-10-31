@@ -27,6 +27,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=builder /install /usr/local
 RUN python -m unidic download
+# misaki's English G2P loads this spaCy model and pip-installs it on demand
+# otherwise; the runtime user can't write site-packages, so that install never
+# sticks and every request re-downloads it (~2 min).
+RUN python -m spacy download en_core_web_sm
 
 COPY servers/ /app/servers/
 COPY services/common/ /app/services/common/
