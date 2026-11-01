@@ -15,7 +15,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SERVERS_DIR = REPO_ROOT / "servers"
@@ -177,6 +177,32 @@ def create_audio_family_app(
                 request_id=request_id,
             )
             return JSONResponse(status_code=504, content=payload)
+        except ValidationError as exc:
+            # One "field: problem" line per error, not pydantic's multi-line dump.
+            message = "; ".join(
+                f"{'.'.join(str(part) for part in err['loc']) or 'request'}: {err['msg']}" for err in exc.errors()
+            )
+            payload = build_failed_response(
+                model=model_id,
+                service=service_name,
+                family=family_name,
+                error_type="ValidationError",
+                message=message,
+                request_id=request_id,
+            )
+            return JSONResponse(status_code=422, content=payload)
+        except ValueError as exc:
+            # Handlers raise ValueError for bad client input (unknown language,
+            # missing reference clip); that is a 422, not an inference failure.
+            payload = build_failed_response(
+                model=model_id,
+                service=service_name,
+                family=family_name,
+                error_type="ValidationError",
+                message=str(exc),
+                request_id=request_id,
+            )
+            return JSONResponse(status_code=422, content=payload)
         except FileNotFoundError as exc:
             payload = build_failed_response(
                 model=model_id,

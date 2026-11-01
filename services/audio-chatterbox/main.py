@@ -33,6 +33,13 @@ chatterbox_mtl_runner = ChatterboxMultilingualRunner()
 chatterbox_turbo_runner = ChatterboxTurboRunner()
 chatterbox_vc = None
 
+def _check_reference(path: str | None) -> None:
+    # Left to the runner, a missing clip surfaces as FileNotFoundError, which the
+    # service base reports as a model-load failure (503).
+    if path and not os.path.isfile(path):
+        raise ValueError("audio_prompt_path: reference audio not found; upload it again")
+
+
 SUPPORTED_MODELS = {
     "chatterbox": {
         "display_name": "Chatterbox TTS",
@@ -162,6 +169,7 @@ def _generate_chatterbox(**params) -> dict:
         return _convert_voice(**params)
 
     req = ChatterboxParams.model_validate(params)
+    _check_reference(req.audio_prompt_path)
     format_normalized = req.format.lower()
     output_id = f"chatterbox_{uuid.uuid4().hex}.{format_normalized}"
     output_path = AUDIO_OUTPUT_DIR / output_id
@@ -218,6 +226,7 @@ class ChatterboxMultilingualParams(BaseModel):
 
 def _generate_chatterbox_multilingual(**params) -> dict:
     req = ChatterboxMultilingualParams.model_validate(params)
+    _check_reference(req.audio_prompt_path)
     if req.language_id not in SUPPORTED_LANGUAGES:
         raise ValueError(
             f"language_id: must be one of {', '.join(SUPPORTED_LANGUAGES)}"
@@ -274,6 +283,7 @@ class ChatterboxTurboParams(BaseModel):
 
 def _generate_chatterbox_turbo(**params) -> dict:
     req = ChatterboxTurboParams.model_validate(params)
+    _check_reference(req.audio_prompt_path)
     format_normalized = req.format.lower()
     output_id = f"chatterbox_turbo_{uuid.uuid4().hex}.{format_normalized}"
     output_path = AUDIO_OUTPUT_DIR / output_id
