@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -30,6 +31,7 @@ WAV_ONLY_PATTERN = "^(wav)$"
 chatterbox_runner = ChatterboxRunner()
 chatterbox_mtl_runner = ChatterboxMultilingualRunner()
 chatterbox_turbo_runner = ChatterboxTurboRunner()
+chatterbox_vc = None
 
 SUPPORTED_MODELS = {
     "chatterbox": {
@@ -103,7 +105,62 @@ class ChatterboxParams(BaseModel):
     format: str = Field("wav", pattern=WAV_ONLY_PATTERN)
 
 
+class ChatterboxVoiceConversionParams(BaseModel):
+    # The hub's voice-conversion page also forwards the model's TTS sliders;
+    # conversion has no use for them.
+    model_config = ConfigDict(extra="ignore")
+
+    task: str = Field(..., pattern="^voice-conversion$")
+    source_wav: str = Field(..., min_length=1, max_length=500)
+    speaker_wav: str = Field(..., min_length=1, max_length=500)
+    format: str = Field("wav", pattern=WAV_ONLY_PATTERN)
+
+
+def _convert_voice(**params) -> dict:
+    global chatterbox_vc
+    req = ChatterboxVoiceConversionParams.model_validate(params)
+    for label, path in (("source_wav", req.source_wav), ("speaker_wav", req.speaker_wav)):
+        if not os.path.isfile(path):
+            raise ValueError(f"{label} file not found: {path}")
+
+    import soundfile as sf
+    import torch
+    from chatterbox.vc import ChatterboxVC
+
+    if chatterbox_vc is None:
+        chatterbox_vc = ChatterboxVC.from_pretrained(device=os.getenv("DEVICE", "cpu"))
+
+    output_id = f"chatterbox_vc_{uuid.uuid4().hex}.wav"
+    output_path = AUDIO_OUTPUT_DIR / output_id
+    with torch.no_grad():
+        wav = chatterbox_vc.generate(req.source_wav, target_voice_path=req.speaker_wav)
+    audio = wav.cpu().numpy().squeeze()
+    sf.write(str(output_path), audio, chatterbox_vc.sr)
+    ensure_output_exists(output_path)
+    return audio_response(
+        model_id="chatterbox",
+        modality="voice-conversion",
+        audio_kind="voice-conversion",
+        output_id=output_id,
+        output_path=output_path,
+        parameters_used={
+            "task": "voice-conversion",
+            "source_wav": req.source_wav,
+            "speaker_wav": req.speaker_wav,
+            "format": "wav",
+        },
+        audio_meta={
+            "output_path": str(output_path),
+            "sample_rate": chatterbox_vc.sr,
+            "duration_seconds": float(len(audio) / chatterbox_vc.sr),
+        },
+    )
+
+
 def _generate_chatterbox(**params) -> dict:
+    if params.get("task") == "voice-conversion":
+        return _convert_voice(**params)
+
     req = ChatterboxParams.model_validate(params)
     format_normalized = req.format.lower()
     output_id = f"chatterbox_{uuid.uuid4().hex}.{format_normalized}"
