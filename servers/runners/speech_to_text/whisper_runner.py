@@ -8,6 +8,9 @@ import torch
 from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
 
 
+SILENCE_RMS = 1e-4
+
+
 class WhisperASRRunner:
     def __init__(self, env_var: str, default_path: str):
         self.model_path = os.getenv(env_var, default_path)
@@ -47,6 +50,11 @@ class WhisperASRRunner:
     def transcribe(self, audio: str, language: str | None = None, task: str = "transcribe"):
         model, processor = self.load()
         array = self._audio_array(audio)
+        # Whisper invents words for silence instead of returning nothing.
+        if array.size == 0 or float((array**2).mean()) ** 0.5 < SILENCE_RMS:
+            from common import APIError
+
+            raise APIError("VALIDATION_ERROR", "The audio is silent, so there is nothing to transcribe.", 422)
         dtype = torch.float16 if torch.cuda.is_available() else torch.float32
         inputs = processor(array, sampling_rate=16000, return_tensors="pt")
         input_features = inputs.input_features.to(model.device, dtype=dtype)
