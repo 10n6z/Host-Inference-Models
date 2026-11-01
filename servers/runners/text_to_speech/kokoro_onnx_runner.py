@@ -50,14 +50,15 @@ class KokoroONNXRunner:
                 tok_data = json.load(f)
             self.tokenizer = tok_data.get("model", {}).get("vocab", {})
 
-    def _get_voice_style(self, voice_name: str) -> np.ndarray:
+    def _get_voice_style(self, voice_name: str, num_tokens: int) -> np.ndarray:
         if self.voices is None:
             raise RuntimeError("Voice embeddings not loaded")
         if voice_name not in self.voices:
             voice_name = list(self.voices.keys())[0]
         embedding = self.voices[voice_name]
-        # Shape is [N, 1, 256]. Use first frame as style vector.
-        style = embedding[0, 0, :]  # [256]
+        # Shape is [N, 1, 256]: one style per input length. Row 0 (the length-0
+        # style) rushed and clipped every sentence.
+        style = embedding[min(num_tokens, len(embedding) - 1), 0, :]  # [256]
         return style.reshape(1, 256).astype(np.float32)
 
     def _phonemize(self, text: str) -> str:
@@ -86,9 +87,9 @@ class KokoroONNXRunner:
                 ids.append(self.tokenizer[ch])
             elif ch == " ":
                 ids.append(self.tokenizer.get(" ", 16))
-        if not ids:
-            ids = [0]
-        return np.array([ids], dtype=np.int64)
+        # The model expects the pad token (0) at both ends; without it the first
+        # and last phonemes are swallowed.
+        return np.array([[0, *ids, 0]], dtype=np.int64)
 
     def list_voices(self) -> list[str]:
         self.load()
@@ -100,7 +101,7 @@ class KokoroONNXRunner:
         self.load()
 
         tokens = self._tokenize(text)
-        style = self._get_voice_style(voice)
+        style = self._get_voice_style(voice, tokens.shape[1] - 2)
         speed_arr = np.array([speed], dtype=np.float32)
 
         outputs = self.session.run(None, {
