@@ -177,11 +177,16 @@ class LTX25Request(VideoSeedMixin):
     # checkpoint runs a fixed 8-sigma schedule without guidance, so they're unused.
     num_inference_steps: Optional[int] = None
     guidance_scale: Optional[float] = None
+    # Optional keyframes: image alone = image-to-video, both = first-last-frame.
+    image: Optional[str] = Field(default=None, min_length=1)
+    last_image: Optional[str] = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def validate_frame_count(self):
         if (self.num_frames - 1) % 8:
             raise ValueError("num_frames must be 8k+1 (e.g. 121).")
+        if self.last_image and not self.image:
+            raise ValueError("last_image needs image (the first frame) too.")
         return self
 
 
@@ -706,8 +711,12 @@ def generate_ltx25(req: LTX25Request):
             num_frames=req.num_frames,
             seed=seed_used,
             fps=24,
+            image=_decode_input_image(req.image) if req.image else None,
+            last_image=_decode_input_image(req.last_image) if req.last_image else None,
         )
         _check_output_exists(output_path)
+    except APIError:
+        raise
     except Exception as exc:
         raise _map_runtime_error(exc)
 

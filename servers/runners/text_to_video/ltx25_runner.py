@@ -4,7 +4,9 @@ import torch
 
 
 class LTX25Runner:
-    """LTX-2.5 distilled text-to-video with native audio (Lightricks/LTX-2.5-Diffusers).
+    """LTX-2.5 distilled video with native audio (Lightricks/LTX-2.5-Diffusers):
+    text-to-video, image-to-video (first frame) and first-last-frame, all from
+    one LTX2ConditionPipeline so the three share a single copy of the weights.
 
     Needs diffusers from main (LTX2Pipeline is not in a release yet) and PyAV
     for muxing the audio track.
@@ -22,9 +24,9 @@ class LTX25Runner:
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA is not available. LTX-2.5 needs GPU inference.")
 
-        from diffusers import LTX2Pipeline
+        from diffusers import LTX2ConditionPipeline
 
-        self.pipe = LTX2Pipeline.from_pretrained(self.model_path, dtype=torch.bfloat16, local_files_only=True)
+        self.pipe = LTX2ConditionPipeline.from_pretrained(self.model_path, dtype=torch.bfloat16, local_files_only=True)
         # The 22B DiT (~38 GB) and the Gemma text encoder (~24 GB) don't fit a
         # 71 GB MIG slice together; offload swaps them in turn.
         self.pipe.enable_model_cpu_offload()
@@ -41,9 +43,18 @@ class LTX25Runner:
         num_frames: int = 121,
         seed: int | None = None,
         fps: int = 24,
+        image=None,
+        last_image=None,
     ) -> str:
+        from diffusers.pipelines.ltx2.pipeline_ltx2_condition import LTX2VideoCondition
         from diffusers.pipelines.ltx2.utils import DEFAULT_NEGATIVE_PROMPT, DISTILLED_SIGMA_VALUES
         from diffusers.utils import encode_video
+
+        conditions = []
+        if image is not None:
+            conditions.append(LTX2VideoCondition(frames=image, index=0, strength=1.0))
+        if last_image is not None:
+            conditions.append(LTX2VideoCondition(frames=last_image, index=-1, strength=1.0))
 
         pipe = self.load_model()
         generator = torch.Generator("cuda").manual_seed(int(seed)) if seed is not None else None
@@ -52,6 +63,7 @@ class LTX25Runner:
         # pipeline defaults are the full model's guidance values, and a step
         # count instead of sigmas silently degrades quality (model card).
         video, audio = pipe(
+            conditions=conditions or None,
             prompt=prompt,
             negative_prompt=negative_prompt or DEFAULT_NEGATIVE_PROMPT,
             width=int(width),
