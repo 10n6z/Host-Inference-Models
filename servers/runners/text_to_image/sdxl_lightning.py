@@ -1,6 +1,6 @@
 import os
 import torch
-from diffusers import EulerDiscreteScheduler, StableDiffusionXLPipeline, UNet2DConditionModel
+from diffusers import EulerDiscreteScheduler, StableDiffusionXLImg2ImgPipeline, StableDiffusionXLPipeline, UNet2DConditionModel
 from safetensors.torch import load_file
 
 
@@ -15,6 +15,7 @@ class SDXLLightningRunner:
             "/gpt-lab/long/models/text-to-image/sdxl-base-1.0",
         )
         self.pipe = None
+        self.img2img = None
 
     def load(self):
         if self.pipe is not None:
@@ -58,12 +59,30 @@ class SDXLLightningRunner:
         guidance_scale: float = 0.0,
         seed: int | None = None,
         num_images: int = 1,
+        image=None,
+        strength: float = 0.6,
     ) -> str:
         pipe = self.load()
 
         generator = None
         if seed is not None:
             generator = torch.Generator("cpu").manual_seed(int(seed))
+
+        if image is not None:
+            # Img2img reuses the loaded components (from_pipe): no second copy in VRAM.
+            if self.img2img is None:
+                self.img2img = StableDiffusionXLImg2ImgPipeline.from_pipe(pipe)
+            result = self.img2img(
+                prompt=prompt,
+                image=image.resize((int(width), int(height))),
+                strength=float(strength),
+                num_inference_steps=steps,
+                guidance_scale=guidance_scale,
+                generator=generator,
+                num_images_per_prompt=int(num_images),
+            ).images[0]
+            result.save(output_path)
+            return output_path
 
         image = pipe(
             prompt=prompt,

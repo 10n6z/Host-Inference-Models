@@ -44,6 +44,7 @@ from runners.text_to_image.auraflow import AuraFlowRunner
 from runners.text_to_image.dreamshaper_xl import DreamShaperXLRunner
 from runners.text_to_image.dreamshaper8 import DreamShaper8Runner
 from runners.text_to_image.flux_schnell import FluxSchnellRunner
+from runners.text_to_image.flux2_klein import Flux2KleinRunner
 from runners.text_to_image.kandinsky22 import Kandinsky22Runner
 from runners.text_to_image.lcm_sdxl import LCMSDXLRunner
 from runners.text_to_image.openflux import OpenFluxRunner
@@ -70,6 +71,7 @@ _run_with_timeout = partial(
 )
 
 flux_runner = FluxSchnellRunner()
+flux2_klein_runner = Flux2KleinRunner()
 sd35_runner = SD35MediumRunner()
 auraflow_runner = AuraFlowRunner()
 openflux_runner = OpenFluxRunner()
@@ -231,6 +233,28 @@ class SDXLLightningRequest(ImageSeedMixin):
     height: int = Field(1024, ge=IMAGE_MIN_SIZE, le=IMAGE_MAX_SIZE, multiple_of=IMAGE_SIZE_STEP)
     steps: int = Field(4, ge=1, le=8)
     guidance_scale: float = Field(0.0, ge=0.0, le=0.0)
+    num_images: int = Field(1, ge=1, le=MAX_NUM_IMAGES)
+
+
+class SDXLLightningImg2ImgRequest(SDXLLightningRequest):
+    # Optional so the hub lists this under image-to-image; without an image it
+    # is plain SDXL-Lightning text-to-image.
+    image: Optional[str] = Field(default=None, min_length=1)
+    strength: float = Field(0.6, ge=0.1, le=1.0)
+    # The hub sends no size with an input image; None = the input image's size.
+    width: Optional[int] = Field(None, ge=IMAGE_MIN_SIZE, le=IMAGE_MAX_SIZE, multiple_of=IMAGE_SIZE_STEP)
+    height: Optional[int] = Field(None, ge=IMAGE_MIN_SIZE, le=IMAGE_MAX_SIZE, multiple_of=IMAGE_SIZE_STEP)
+
+
+class Flux2KleinEditRequest(ImageSeedMixin):
+    prompt: str = Field(..., min_length=1, max_length=PROMPT_MAX_LENGTH)
+    image: str = Field(..., min_length=1)
+    # The hub sends no size with an input image; None = the input image's size.
+    width: Optional[int] = Field(None, ge=IMAGE_MIN_SIZE, le=IMAGE_MAX_SIZE, multiple_of=16)
+    height: Optional[int] = Field(None, ge=IMAGE_MIN_SIZE, le=IMAGE_MAX_SIZE, multiple_of=16)
+    # klein is step-distilled: 4 steps, guidance 1.0 (model card).
+    steps: int = Field(4, ge=1, le=8)
+    guidance_scale: float = Field(1.0, ge=0.0, le=5.0)
     num_images: int = Field(1, ge=1, le=MAX_NUM_IMAGES)
 
 
@@ -909,6 +933,108 @@ def generate_sdxl_lightning(req: SDXLLightningRequest):
             "seed": seed_used,
             "random_seed": req.random_seed,
             "num_images": req.num_images,
+        },
+        int((time.perf_counter() - start) * 1000),
+    )
+
+
+def _size_from_input(image, width: Optional[int], height: Optional[int], step: int) -> tuple[int, int]:
+    """Requested size, or the input image's size snapped down to `step` and clamped."""
+    if width and height:
+        return width, height
+    clamp = lambda v: max(IMAGE_MIN_SIZE, min(IMAGE_MAX_SIZE, v // step * step))
+    return clamp(image.width), clamp(image.height)
+
+
+@router.post("/generate/image/sdxl-lightning/img2img")
+def generate_sdxl_lightning_img2img(req: SDXLLightningImg2ImgRequest):
+    output_id = f"img_{uuid.uuid4().hex}.png"
+    output_path = IMAGE_OUTPUT_DIR / output_id
+    seed_used = _resolve_seed(req.random_seed, req.seed)
+    start = time.perf_counter()
+
+    try:
+        image = _decode_input_image(req.image) if req.image else None
+        if image is not None:
+            width, height = _size_from_input(image, req.width, req.height, IMAGE_SIZE_STEP)
+        else:
+            width, height = req.width or 1024, req.height or 1024
+        _run_with_timeout(
+            sdxl_lightning_runner.generate,
+            prompt=req.prompt,
+            output_path=str(output_path),
+            width=width,
+            height=height,
+            steps=req.steps,
+            guidance_scale=req.guidance_scale,
+            seed=seed_used,
+            num_images=req.num_images,
+            image=image,
+            strength=req.strength,
+        )
+        _check_output_exists(output_path)
+    except APIError:
+        raise
+    except Exception as exc:
+        raise _map_runtime_error(exc)
+
+    return _image_response(
+        "sdxl-lightning-img2img",
+        output_id,
+        output_path,
+        {
+            "prompt": req.prompt,
+            "width": width,
+            "height": height,
+            "steps": req.steps,
+            "strength": req.strength,
+            "seed": seed_used,
+            "random_seed": req.random_seed,
+        },
+        int((time.perf_counter() - start) * 1000),
+    )
+
+
+@router.post("/generate/image/edit/flux2-klein")
+def generate_flux2_klein_edit(req: Flux2KleinEditRequest):
+    output_id = f"img_{uuid.uuid4().hex}.png"
+    output_path = IMAGE_OUTPUT_DIR / output_id
+    seed_used = _resolve_seed(req.random_seed, req.seed)
+    start = time.perf_counter()
+
+    try:
+        image = _decode_input_image(req.image)
+        width, height = _size_from_input(image, req.width, req.height, 16)
+        _run_with_timeout(
+            flux2_klein_runner.generate,
+            prompt=req.prompt,
+            output_path=str(output_path),
+            width=width,
+            height=height,
+            steps=req.steps,
+            guidance_scale=req.guidance_scale,
+            seed=seed_used,
+            num_images=req.num_images,
+            image=image,
+        )
+        _check_output_exists(output_path)
+    except APIError:
+        raise
+    except Exception as exc:
+        raise _map_runtime_error(exc)
+
+    return _image_response(
+        "flux-2-klein-4b-edit",
+        output_id,
+        output_path,
+        {
+            "prompt": req.prompt,
+            "width": width,
+            "height": height,
+            "steps": req.steps,
+            "guidance_scale": req.guidance_scale,
+            "seed": seed_used,
+            "random_seed": req.random_seed,
         },
         int((time.perf_counter() - start) * 1000),
     )

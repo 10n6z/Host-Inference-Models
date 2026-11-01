@@ -32,6 +32,8 @@ class SD15InpaintRunner:
         self.pipe = StableDiffusionInpaintPipeline.from_pretrained(
             self.model_path,
             torch_dtype=torch.float16,
+            # The HF repo ships only fp16 safetensors (full precision is .bin).
+            variant="fp16",
             safety_checker=None,
             local_files_only=True,
         )

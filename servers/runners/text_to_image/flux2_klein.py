@@ -45,6 +45,7 @@ class Flux2KleinRunner:
         guidance_scale: float = 1.0,
         seed: int | None = None,
         num_images: int = 1,
+        image=None,
     ) -> str:
         pipe = self.load()
 
@@ -60,6 +61,8 @@ class Flux2KleinRunner:
 
         try:
             image = pipe(
+                # A reference image turns generation into editing.
+                image=image,
                 prompt=prompt,
                 width=int(width),
                 height=int(height),

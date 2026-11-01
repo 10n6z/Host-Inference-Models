@@ -22,3 +22,5 @@ kokoro==0.9.4
 numpy==2.2.6
 pillow==12.2.0
 soundfile==0.13.1
+# Stable Audio Open's CosineDPMSolverMultistepScheduler needs it.
+torchsde==0.2.6
