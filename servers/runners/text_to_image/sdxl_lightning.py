@@ -1,3 +1,4 @@
+import math
 import os
 import torch
 from diffusers import EulerDiscreteScheduler, StableDiffusionXLImg2ImgPipeline, StableDiffusionXLPipeline, UNet2DConditionModel
@@ -76,7 +77,8 @@ class SDXLLightningRunner:
                 prompt=prompt,
                 image=image.resize((int(width), int(height))),
                 strength=float(strength),
-                num_inference_steps=steps,
+                # Diffusers runs int(steps * strength) denoising steps; zero crashes with a tensor reshape error.
+                num_inference_steps=max(steps, math.ceil(1 / float(strength))),
                 guidance_scale=guidance_scale,
                 generator=generator,
                 num_images_per_prompt=int(num_images),

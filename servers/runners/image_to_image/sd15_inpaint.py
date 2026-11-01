@@ -1,3 +1,4 @@
+import math
 import os
 import torch
 from diffusers import StableDiffusionInpaintPipeline
@@ -73,7 +74,8 @@ class SD15InpaintRunner:
                 negative_prompt=negative_prompt,
                 width=width,
                 height=height,
-                num_inference_steps=int(steps),
+                # Diffusers runs int(steps * strength) denoising steps; zero crashes with a tensor reshape error.
+                num_inference_steps=max(int(steps), math.ceil(1 / float(strength))),
                 guidance_scale=float(guidance_scale),
                 strength=float(strength),
                 generator=generator,

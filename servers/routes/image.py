@@ -184,7 +184,7 @@ class SD15InpaintRequest(ImageSeedMixin):
     height: int = Field(512, ge=IMAGE_MIN_SIZE, le=IMAGE_MAX_SIZE, multiple_of=IMAGE_SIZE_STEP)
     steps: int = Field(30, ge=1, le=60)
     guidance_scale: float = Field(7.5, ge=0.0, le=20.0)
-    strength: float = Field(1.0, ge=0.0, le=1.0)
+    strength: float = Field(1.0, ge=0.05, le=1.0)
     num_images: int = Field(1, ge=1, le=MAX_NUM_IMAGES)
 
 class SD15Request(ImageSeedMixin):
