@@ -10,6 +10,7 @@ modules import their runners.
 import config  # noqa: F401  (import for env side effects; must precede runner imports)
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -64,7 +65,8 @@ async def request_validation_error_handler(_: Request, exc: RequestValidationErr
             "success": False,
             "code": code,
             "message": _validation_message(errors),
-            "details": {"errors": errors},
+            # A model_validator's ValueError sits in ctx and is not JSON-serialisable.
+            "details": {"errors": jsonable_encoder(errors)},
         },
     )
 

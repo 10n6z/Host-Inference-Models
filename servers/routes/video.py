@@ -55,6 +55,7 @@ from runners.text_to_video.skyreels_v2_df_13b_runner import SkyReelsV2DF13BRunne
 from runners.text_to_video.wan_t2v_14b_runner import WanT2V14BRunner
 from runners.text_to_video.wan_t2v_runner import WanT2VRunner
 from runners.text_to_video.ltx_flf2v_runner import LTXFLF2VRunner
+from runners.text_to_video.ltx25_runner import LTX25Runner
 
 router = APIRouter()
 _run_with_timeout = partial(
@@ -79,6 +80,7 @@ zeroscope_runner = ZeroscopeRunner()
 wan_i2v_14b_runner = WanI2V14BRunner()
 wan_flf2v_14b_runner = WanFLF2V14BRunner()
 ltx_flf2v_runner = LTXFLF2VRunner()
+ltx25_runner = LTX25Runner()
 animatediff_v3_runner = AnimateDiffV3Runner()
 
 
@@ -162,6 +164,25 @@ class LTXVideoRequest(VideoRequestBase):
     guidance_scale: float = Field(3.0, ge=0.0, le=25.0)
     decode_timestep: float = Field(0.03, ge=0.0, le=1.0)
     decode_noise_scale: float = Field(0.025, ge=0.0, le=1.0)
+
+
+class LTX25Request(VideoSeedMixin):
+    prompt: str = Field(..., min_length=1, max_length=PROMPT_MAX_LENGTH)
+    negative_prompt: Optional[str] = Field(default=None, max_length=PROMPT_MAX_LENGTH)
+    # LTX-2 latents: spatial /32, temporal /8 (+1 frame).
+    width: int = Field(960, ge=256, le=VIDEO_MAX_SIZE, multiple_of=32)
+    height: int = Field(544, ge=256, le=VIDEO_MAX_SIZE, multiple_of=32)
+    num_frames: int = Field(121, ge=9, le=257)
+    # Accepted because the hub sends them for every video model; the distilled
+    # checkpoint runs a fixed 8-sigma schedule without guidance, so they're unused.
+    num_inference_steps: Optional[int] = None
+    guidance_scale: Optional[float] = None
+
+    @model_validator(mode="after")
+    def validate_frame_count(self):
+        if (self.num_frames - 1) % 8:
+            raise ValueError("num_frames must be 8k+1 (e.g. 121).")
+        return self
 
 
 class CogVideoX5BRequest(VideoRequestBase):
@@ -392,6 +413,26 @@ def model_registry() -> list[dict[str, Any]]:
                 "random_seed": _field_spec("boolean", default=True),
                 "decode_timestep": _field_spec("number", default=0.03, minimum=0.0, maximum=1.0),
                 "decode_noise_scale": _field_spec("number", default=0.025, minimum=0.0, maximum=1.0),
+            },
+            "capabilities": {
+                "fps": 24,
+                "negativePrompt": True,
+                "seed": True,
+            },
+        },
+        {
+            "id": "ltx-2.5-distilled",
+            "displayName": "LTX-2.5 22B Distilled (video + audio)",
+            "modality": "video",
+            "endpoint": "/generate/video/ltx-2.5",
+            "fields": {
+                "prompt": _field_spec("string", required=True, max_length=PROMPT_MAX_LENGTH),
+                "negative_prompt": _field_spec("string", required=False, max_length=PROMPT_MAX_LENGTH),
+                "width": _field_spec("integer", default=960, minimum=256, maximum=VIDEO_MAX_SIZE, step=32),
+                "height": _field_spec("integer", default=544, minimum=256, maximum=VIDEO_MAX_SIZE, step=32),
+                "num_frames": _field_spec("integer", default=121, minimum=9, maximum=257, step=8),
+                "seed": _field_spec("integer", required=False, minimum=0, maximum=MAX_SEED),
+                "random_seed": _field_spec("boolean", default=True),
             },
             "capabilities": {
                 "fps": 24,
@@ -642,6 +683,47 @@ def generate_ltx_video(req: LTXVideoRequest):
             "fps": 24,
             "decode_timestep": req.decode_timestep,
             "decode_noise_scale": req.decode_noise_scale,
+        },
+        int((time.perf_counter() - start) * 1000),
+    )
+
+
+@router.post("/generate/video/ltx-2.5")
+def generate_ltx25(req: LTX25Request):
+    output_id = f"vid_{uuid.uuid4().hex}.mp4"
+    output_path = VIDEO_OUTPUT_DIR / output_id
+    seed_used = _resolve_seed(req.random_seed, req.seed)
+    start = time.perf_counter()
+
+    try:
+        _run_with_timeout(
+            ltx25_runner.generate,
+            prompt=req.prompt,
+            negative_prompt=req.negative_prompt,
+            output_path=str(output_path),
+            width=req.width,
+            height=req.height,
+            num_frames=req.num_frames,
+            seed=seed_used,
+            fps=24,
+        )
+        _check_output_exists(output_path)
+    except Exception as exc:
+        raise _map_runtime_error(exc)
+
+    return _video_response(
+        "ltx-2.5-distilled",
+        output_id,
+        output_path,
+        {
+            "prompt": req.prompt,
+            "negative_prompt": req.negative_prompt,
+            "width": req.width,
+            "height": req.height,
+            "num_frames": req.num_frames,
+            "seed": seed_used,
+            "random_seed": req.random_seed,
+            "fps": 24,
         },
         int((time.perf_counter() - start) * 1000),
     )
