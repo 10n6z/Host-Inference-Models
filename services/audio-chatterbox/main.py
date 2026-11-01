@@ -27,17 +27,33 @@ SERVICE_NAME = "audio-chatterbox"
 FAMILY_NAME = "audio-chatterbox"
 TTS_TEXT_MAX_LENGTH = 12000
 WAV_ONLY_PATTERN = "^(wav)$"
+MIN_REFERENCE_SECONDS = 1
+SILENCE_RMS = 1e-4
 
 chatterbox_runner = ChatterboxRunner()
 chatterbox_mtl_runner = ChatterboxMultilingualRunner()
 chatterbox_turbo_runner = ChatterboxTurboRunner()
 chatterbox_vc = None
 
-def _check_reference(path: str | None) -> None:
+def _check_reference(path: str | None, field: str = "audio_prompt_path") -> None:
     # Left to the runner, a missing clip surfaces as FileNotFoundError, which the
-    # service base reports as a model-load failure (503).
-    if path and not os.path.isfile(path):
-        raise ValueError("audio_prompt_path: reference audio not found; upload it again")
+    # service base reports as a model-load failure (503). A silent or sub-second
+    # clip has no voice to clone, yet generation would still report success.
+    if not path:
+        return
+    if not os.path.isfile(path):
+        raise ValueError(f"{field}: reference audio not found; upload it again")
+    import numpy as np
+    import soundfile as sf
+
+    try:
+        audio, sample_rate = sf.read(path, always_2d=True)
+    except sf.LibsndfileError as exc:
+        raise ValueError(f"{field}: the file could not be read as audio") from exc
+    if len(audio) / sample_rate < MIN_REFERENCE_SECONDS:
+        raise ValueError(f"{field}: reference audio must be at least {MIN_REFERENCE_SECONDS} s long")
+    if float(np.sqrt(np.mean(audio**2))) < SILENCE_RMS:
+        raise ValueError(f"{field}: reference audio is silent")
 
 
 SUPPORTED_MODELS = {
@@ -126,9 +142,9 @@ class ChatterboxVoiceConversionParams(BaseModel):
 def _convert_voice(**params) -> dict:
     global chatterbox_vc
     req = ChatterboxVoiceConversionParams.model_validate(params)
-    for label, path in (("source_wav", req.source_wav), ("speaker_wav", req.speaker_wav)):
-        if not os.path.isfile(path):
-            raise ValueError(f"{label} file not found: {path}")
+    if not os.path.isfile(req.source_wav):
+        raise ValueError("source_wav: source audio not found; upload it again")
+    _check_reference(req.speaker_wav, "speaker_wav")
 
     import soundfile as sf
     import torch
