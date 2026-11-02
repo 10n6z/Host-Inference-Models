@@ -35,8 +35,12 @@ class MeloTTSRunner:
         if model is not None:
             return model
 
+        import torch
         from melo.api import TTS
 
+        # oneDNN grows RSS by ~0.2 GiB per generation here until the pod is OOM-killed;
+        # with it off, RSS stays flat (measured over repeated requests).
+        torch.backends.mkldnn.enabled = False
         model = TTS(language=language, device=os.getenv("MELOTTS_DEVICE", "cpu"))
         self._models[language] = model
         self.sample_rate = model.hps.data.sampling_rate
