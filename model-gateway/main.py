@@ -16,7 +16,6 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
 
 import metrics as gateway_metrics
 
@@ -57,8 +56,17 @@ async def gateway_auth_error_handler(_: Request, exc: GatewayAuthError):
 # Serve generated assets so clients only need to reach the gateway, not the
 # per-model containers (their public URLs use internal compose hostnames).
 OUTPUT_ROOT = Path(os.getenv("OUTPUT_ROOT", "/outputs"))
-if OUTPUT_ROOT.is_dir():
-    app.mount("/outputs", StaticFiles(directory=str(OUTPUT_ROOT)), name="outputs")
+
+
+@app.get("/outputs/{file_path:path}")
+def get_output(file_path: str, claims: GatewayClaims = Depends(require_gateway_scope)):
+    # The key is checked before any lookup, so outsiders can't tell a missing
+    # file from an existing one. resolve() also follows symlinks out of the root.
+    root = OUTPUT_ROOT.resolve()
+    target = (root / file_path).resolve()
+    if not target.is_relative_to(root) or not target.is_file():
+        return JSONResponse(status_code=404, content={"code": "OUTPUT_NOT_FOUND"})
+    return FileResponse(target)
 
 def _load_registry() -> dict[str, Any]:
     with open(REGISTRY_PATH, encoding="utf-8") as handle:
@@ -544,7 +552,11 @@ ALLOWED_REF_AUDIO_EXT = {".wav", ".flac"}
 
 
 @app.post("/uploads/audio")
-async def upload_audio(request: Request, file: UploadFile = File(...)):
+async def upload_audio(
+    request: Request,
+    file: UploadFile = File(...),
+    claims: GatewayClaims = Depends(require_gateway_scope),
+):
     """Store a reference-audio clip for voice cloning; return its path + URL."""
     if not file.filename:
         return JSONResponse(
