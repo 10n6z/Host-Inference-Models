@@ -18,6 +18,17 @@ class SDXLLightningRunner:
         self.pipe = None
         self.img2img = None
 
+    def weight_files(self) -> list[str]:
+        """What load() reads, for the memory budget: the folder holds every step
+        count and full checkpoints too (46GiB), but only the 4-step UNet and the
+        base model's fp16 encoders and VAE go on the GPU (~6.5GiB)."""
+        return [
+            os.path.join(self.model_path, "sdxl_lightning_4step_unet.safetensors"),
+            os.path.join(self.base_model_path, "text_encoder", "model.fp16.safetensors"),
+            os.path.join(self.base_model_path, "text_encoder_2", "model.fp16.safetensors"),
+            os.path.join(self.base_model_path, "vae", "diffusion_pytorch_model.fp16.safetensors"),
+        ]
+
     def load(self):
         if self.pipe is not None:
             return self.pipe

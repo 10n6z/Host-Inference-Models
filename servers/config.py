@@ -190,7 +190,14 @@ def _model_weight_bytes(owner) -> int:
     fp8 variants side by side, 237GB in total). Counting those made the budget
     check reject models that fit comfortably, so follow model_index.json and
     count only the components of the pipeline being loaded.
+
+    A runner whose files cannot be inferred from its folder (one checkpoint out
+    of many, plus parts of another model) lists them in weight_files().
     """
+    weight_files = getattr(owner, "weight_files", None)
+    if callable(weight_files):
+        return sum(os.path.getsize(f) for f in weight_files() if os.path.isfile(f))
+
     path = getattr(owner, "model_path", None)
     if not path or not os.path.isdir(path):
         return 0
