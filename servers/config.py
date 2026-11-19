@@ -354,6 +354,18 @@ def _detach_offload_hooks(pipe) -> None:
         pass
 
 
+def _holds_gpu_model(value) -> bool:
+    """A torch module or a diffusers pipeline (anything with a components dict)."""
+    try:
+        import torch
+
+        if isinstance(value, torch.nn.Module):
+            return True
+    except Exception:
+        pass
+    return isinstance(getattr(value, "components", None), dict)
+
+
 def _free_all_cached_pipelines(keep=None) -> int:
     """Drop every cached GPU pipeline so the next load starts clean.
 
@@ -377,16 +389,17 @@ def _free_all_cached_pipelines(keep=None) -> int:
         for attr in vars(module).values():
             if keep is not None and attr is keep:
                 continue
-            for slot in ("pipe", "model", "tts"):
-                # Runners expose load_model(), not load(): matching only "load"
-                # freed nothing, so the OOM retry below re-ran against exactly
-                # the same full VRAM and every cycled model failed in turn.
-                if (
-                    hasattr(attr, slot)
-                    and getattr(attr, slot) is not None
-                    and (hasattr(attr, "load") or hasattr(attr, "load_model"))
-                ):
-                    _detach_offload_hooks(getattr(attr, slot))
+            # Runners expose load_model(), not load(): matching only "load"
+            # freed nothing, so the OOM retry below re-ran against exactly
+            # the same full VRAM and every cycled model failed in turn.
+            if isinstance(attr, type) or not (hasattr(attr, "load") or hasattr(attr, "load_model")):
+                continue
+            # Not just pipe/model/tts: SDXL keeps an img2img pipeline sharing the
+            # UNet, Kandinsky/Würstchen a prior and decoder. Any slot left behind
+            # keeps its weights on the card (13.6GiB after SDXL img2img).
+            for slot, value in list(vars(attr).items()):
+                if value is not None and (slot in ("pipe", "model", "tts") or _holds_gpu_model(value)):
+                    _detach_offload_hooks(value)
                     setattr(attr, slot, None)
                     freed += 1
     gc.collect()

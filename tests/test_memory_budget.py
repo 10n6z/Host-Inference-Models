@@ -25,3 +25,30 @@ def test_listed_weight_files_replace_the_folder_total(tmp_path):
     owner = _ListsItsFiles(tmp_path, [tmp_path / "used.safetensors", tmp_path / "missing.safetensors"])
 
     assert config._model_weight_bytes(owner) == 300
+
+
+class _FakePipeline:
+    def __init__(self):
+        self.components = {}
+
+
+class _RunnerWithSecondPipeline:
+    def __init__(self):
+        self.pipe = _FakePipeline()
+        self.img2img = _FakePipeline()  # shares the pipe's weights, like SDXL-Lightning
+
+    def load(self):
+        return self.pipe
+
+
+def test_eviction_drops_every_pipeline_a_runner_holds(monkeypatch):
+    import types
+
+    runner = _RunnerWithSecondPipeline()
+    module = types.ModuleType("routes.fake_eviction")
+    module.runner = runner
+    monkeypatch.setitem(sys.modules, "routes.fake_eviction", module)
+
+    config._free_all_cached_pipelines()
+
+    assert runner.img2img is None
