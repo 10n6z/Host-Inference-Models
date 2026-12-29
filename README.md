@@ -310,6 +310,9 @@ curl http://localhost:9000/models -H "Authorization: Bearer $TOKEN"
 
 Only `model-gateway` publishes port `9000`; model services stay on internal Docker service names.
 
+Without Docker (gpu003), the Computer Vision services run as conda envs + tmux
+sessions: see [docs/computer-vision/gpu003-conda.md](docs/computer-vision/gpu003-conda.md).
+
 The gateway owns model routing in `model-gateway/registry.yaml`. Add new models there by setting `task`, `modality`, `service`, `endpoint`, and supported `fields`; GPT-Lab backend does not need a routing change.
 
 Gateway inference contract (every endpoint except `/health`, `/metrics` and
