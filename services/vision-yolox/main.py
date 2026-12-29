@@ -26,11 +26,12 @@ import os
 from typing import Any
 
 import numpy as np
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import Depends, FastAPI, HTTPException, Response
 from fastapi.responses import JSONResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field
 
+from vision_backend_auth import require_backend_key
 from vision_common_metrics import VISION_METRICS_CONTENT_TYPE, build_vision_metrics
 
 logger = logging.getLogger("vision-yolox")
@@ -116,7 +117,7 @@ class DetectionResponse(BaseModel):
     detections: list[Detection]
 
 
-app = FastAPI(title="vision-yolox", version="1.0.0")
+app = FastAPI(title="vision-yolox", version="1.0.0", dependencies=[Depends(require_backend_key)])
 _metrics = build_vision_metrics("vision-yolox")
 
 

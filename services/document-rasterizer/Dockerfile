@@ -19,6 +19,7 @@ RUN python -m pip install --upgrade pip
 COPY services/document-rasterizer/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
+COPY services/vision-common/vision_backend_auth.py /app/vision_backend_auth.py
 COPY services/vision-common/vision_common_metrics.py /app/vision_common_metrics.py
 COPY services/document-rasterizer/main.py /app/main.py
 COPY services/document-rasterizer/rasterizer.py /app/rasterizer.py

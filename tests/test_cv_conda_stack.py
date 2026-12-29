@@ -41,11 +41,15 @@ STACK_SERVICES = [
 ]
 
 
+PLANNER_SOCK = "/gpt-lab/long/computer-vision/run/vision-planner.sock"  # docs/computer-vision/gpu003-conda.md
+
+
 def _expected_ports() -> dict[str, int]:
     """Vision ports from the gateway registry; the rasterizer's from the gateway's
-    DOCUMENT_RASTERIZER_URL default (8130); the gateway's from the README (9000)."""
+    DOCUMENT_RASTERIZER_URL default (8130); the gateway's from the README (9000).
+    The planner has no port: it listens on PLANNER_SOCK."""
     services = yaml.safe_load((ROOT / "model-gateway/registry.yaml").read_text())["services"]
-    ports = {name: urlsplit(services[name]["base_url"]).port for name in STACK_SERVICES}
+    ports = {name: urlsplit(services[name]["base_url"]).port for name in STACK_SERVICES if name != "vision-planner"}
     return {**ports, "document-rasterizer": 8130, "model-gateway": 9000}
 
 
@@ -55,15 +59,22 @@ def _stub(path: Path, body: str) -> None:
 
 
 def test_status_reports_every_service_on_its_localhost_port(tmp_path):
-    # tmux knows cv-vision-ocr and cv-model-gateway; only vision-ocr answers /health.
+    # tmux knows cv-vision-ocr and cv-model-gateway; vision-ocr answers /health on
+    # its port and the planner only through its socket.
     _stub(tmp_path / "tmux", 'case "$3" in =cv-vision-ocr|=cv-model-gateway) exit 0 ;; esac\nexit 1\n')
-    _stub(tmp_path / "curl", 'for a; do url="$a"; done\n[ "$url" = http://127.0.0.1:8120/health ]\n')
+    _stub(tmp_path / "curl", f"""case "$*" in
+  *"--unix-socket {PLANNER_SOCK} http://localhost/health") exit 0 ;;
+esac
+for a; do url="$a"; done
+[ "$url" = http://127.0.0.1:8120/health ]
+""")
     env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
     result = subprocess.run(
         ["bash", str(ROOT / "scripts/cv-conda-stack.sh"), "status"],
         capture_output=True, text=True, env=env, check=True,
     )
     rows = {name: (state, url) for name, state, url in (line.split() for line in result.stdout.splitlines())}
+    assert rows.pop("vision-planner") == ("healthy", PLANNER_SOCK)
     assert {name: urlsplit(url).port for name, (_, url) in rows.items()} == _expected_ports()
     assert all(urlsplit(url).hostname == "127.0.0.1" for _, url in rows.values())
     states = {name: state for name, (state, _) in rows.items()}

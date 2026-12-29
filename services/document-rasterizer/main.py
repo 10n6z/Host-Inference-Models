@@ -12,11 +12,12 @@ import logging
 import os
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import Depends, FastAPI, HTTPException, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from rasterizer import PageError, RasterizedPage, RasterizerError, rasterize_pdf, rasterize_tiff
+from vision_backend_auth import require_backend_key
 from vision_common_metrics import VISION_METRICS_CONTENT_TYPE, build_vision_metrics
 
 logger = logging.getLogger("document-rasterizer")
@@ -24,7 +25,7 @@ logging.basicConfig(level=os.environ.get("DOCUMENT_RASTERIZER_LOG_LEVEL", "info"
 
 ASSETS_ROOT = Path(os.environ.get("GATEWAY_ASSETS_ROOT", "/gpt-lab/long/computer-vision/assets"))
 
-app = FastAPI(title="document-rasterizer", version="1.0.0")
+app = FastAPI(title="document-rasterizer", version="1.0.0", dependencies=[Depends(require_backend_key)])
 _metrics = build_vision_metrics("document-rasterizer")
 
 RASTERIZERS = {

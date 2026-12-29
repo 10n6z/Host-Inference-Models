@@ -136,3 +136,49 @@ def test_generate_surfaces_vllm_service_unavailable_as_503(monkeypatch):
         )
 
     assert response.status_code == 503
+
+
+def test_generate_reaches_vllm_over_its_unix_socket(monkeypatch):
+    # gpu003 serves the planner only on a Unix socket (VLLM_UDS); the registry
+    # endpoint's host (host.docker.internal:8126) is unreachable here, so a reply
+    # proves the request went over the socket, with the endpoint's path and the key.
+    import socketserver
+    import tempfile
+    import threading
+    from http.server import BaseHTTPRequestHandler
+
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.append((self.path, self.headers.get("Authorization")))
+            self.rfile.read(int(self.headers["Content-Length"]))
+            out = json.dumps({"choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *args):
+            pass
+
+    sock = Path(tempfile.mkdtemp(dir="/tmp")) / "planner.sock"  # AF_UNIX paths max ~104 bytes
+    server = socketserver.UnixStreamServer(str(sock), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("VLLM_UDS", str(sock))
+    monkeypatch.setenv("BACKEND_API_KEY", "backend-test-key")
+    try:
+        gateway = _import_gateway_module(monkeypatch)
+        response = _gateway_client(gateway).post(
+            "/generate", json={"model": "vision-planner", "input": {"prompt": "hi"}}
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        sock.unlink()
+        sock.parent.rmdir()
+
+    assert response.status_code == 200, response.text
+    assert response.json()["output_text"] == "OK"
+    assert seen == [("/v1/chat/completions", "Bearer backend-test-key")]
