@@ -750,7 +750,6 @@ async def plan_with_commercial_provider(
             upstream = await client.post(
                 f"{COMMERCIAL_PLANNER_URL}/generate/plan/{provider}",
                 json=body,
-                headers=backend_headers(),
             )
         except httpx.HTTPError as exc:
             raise HTTPException(

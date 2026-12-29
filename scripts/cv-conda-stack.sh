@@ -11,6 +11,8 @@
 # the three detectors on card 3); the document rasterizer and the gateway run on
 # CPU. Everything binds 127.0.0.1; reach the gateway through an SSH tunnel. The
 # backends accept only requests carrying BACKEND_API_KEY, which the gateway sends.
+# The planner listens on a Unix socket in a mode-0700 directory instead: vLLM's
+# key check skips its routes outside /v1 (e.g. /invocations).
 # Weights, caches and envs live under CV_ROOT, never in $HOME.
 set -euo pipefail
 
@@ -28,11 +30,12 @@ SECRET_FILE="$CV_ROOT/gateway.env"
 BACKEND_KEY_FILE="$CV_ROOT/backend.env"
 REGISTRY="$CV_ROOT/registry.yaml"
 LOGS="$CV_ROOT/logs"
+PLANNER_SOCK="$CV_ROOT/run/vision-planner.sock"
 
-# service -> "conda-env port"
+# service -> "conda-env port" (the planner has a socket, PLANNER_SOCK, not a port)
 service() {
   case "$1" in
-    vision-planner) echo "vision-planner 8126" ;;
+    vision-planner) echo "vision-planner -" ;;
     vision-ocr) echo "vision-ocr 8120" ;;
     vision-detection) echo "vision-detection 8121" ;;
     vision-grounding-dino) echo "vision-detection 8124" ;;
@@ -154,8 +157,11 @@ cmd_run() {
     vision-planner)
       # vLLM's own key check; env, not --api-key, so the key stays out of `ps`.
       export VLLM_USE_FLASHINFER_SAMPLER=0 VLLM_API_KEY="$BACKEND_API_KEY"
+      mkdir -p "${PLANNER_SOCK%/*}"
+      chmod 700 "${PLANNER_SOCK%/*}"
+      rm -f "$PLANNER_SOCK" # left behind when tmux kill-session ends vLLM
       exec vllm serve "$CV_PLANNER_MODEL" --revision "$CV_PLANNER_REVISION" \
-        --host 127.0.0.1 --port "$port" --max-model-len 8192 --gpu-memory-utilization 0.5 ;;
+        --uds "$PLANNER_SOCK" --max-model-len 8192 --gpu-memory-utilization 0.5 ;;
     vision-ocr)
       local libs
       libs="$(python -c 'import glob, nvidia, os; print(":".join(sorted(glob.glob(os.path.join(nvidia.__path__[0], "*", "lib")))))')"
@@ -167,7 +173,7 @@ cmd_run() {
       set +a
       export MODEL_REGISTRY_PATH="$REGISTRY" OUTPUT_ROOT="$CV_ROOT/outputs"
       export GATEWAY_PUBLIC_BASE_URL=http://localhost:9000 GATEWAY_TIMEOUT_SECONDS=600
-      export DOCUMENT_RASTERIZER_URL=http://127.0.0.1:8130
+      export DOCUMENT_RASTERIZER_URL=http://127.0.0.1:8130 VLLM_UDS="$PLANNER_SOCK"
       cd "$REPO/model-gateway"
       exec uvicorn main:app --host 127.0.0.1 --port "$port" ;;
   esac
@@ -196,12 +202,21 @@ cmd_start() {
   for name in "${ORDER[@]}"; do wait_health "$name" 120 || true; done
 }
 
-health_url() { echo "http://127.0.0.1:$(port "$1")/health"; }
+# Where a service listens: the planner's socket, else its localhost /health URL.
+address() { if [[ "$1" == vision-planner ]]; then echo "$PLANNER_SOCK"; else echo "http://127.0.0.1:$(port "$1")/health"; fi; }
+
+healthy() {
+  if [[ "$1" == vision-planner ]]; then
+    curl -fsS -o /dev/null --unix-socket "$PLANNER_SOCK" http://localhost/health 2>/dev/null
+  else
+    curl -fsS -o /dev/null "$(address "$1")" 2>/dev/null
+  fi
+}
 
 wait_health() { # name attempts(2s)
   local i
   for ((i = 0; i < $2; i++)); do
-    curl -fsS -o /dev/null "$(health_url "$1")" 2>/dev/null && { echo "$1 ready"; return 0; }
+    healthy "$1" && { echo "$1 ready"; return 0; }
     sleep 2
   done
   echo "$1 not ready after $(($2 * 2))s; see $LOGS/$1.log" >&2
@@ -221,8 +236,8 @@ cmd_status() {
   for name in "${ORDER[@]}"; do
     state=down
     tmux has-session -t "=$(session "$name")" 2>/dev/null && state=session
-    curl -fsS -o /dev/null "$(health_url "$name")" 2>/dev/null && state=healthy
-    printf '%-22s %-8s %s\n' "$name" "$state" "$(health_url "$name")"
+    healthy "$name" && state=healthy
+    printf '%-22s %-8s %s\n' "$name" "$state" "$(address "$name")"
   done
 }
 

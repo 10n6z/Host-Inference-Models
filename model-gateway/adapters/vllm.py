@@ -77,8 +77,12 @@ async def generate(
     if base_override:
         endpoint = f"{base_override}/v1/chat/completions"
 
+    # VLLM_UDS: reach vLLM over a Unix socket (gpu003); the endpoint's host and
+    # port are then ignored, only its path is used.
+    uds = os.getenv("VLLM_UDS", "").strip()
+    transport = httpx.AsyncHTTPTransport(uds=uds) if uds else None
     try:
-        async with httpx.AsyncClient(timeout=timeout_seconds, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=timeout_seconds, trust_env=False, transport=transport) as client:
             response = await client.post(endpoint, json=request_body, headers={"X-Request-ID": request_id, **backend_headers()})
     except httpx.TimeoutException as exc:
         raise VllmAdapterError(f"Request timed out after {int(timeout_seconds)} seconds.", 504) from exc
