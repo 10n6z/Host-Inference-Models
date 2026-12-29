@@ -26,6 +26,7 @@ if str(SERVICES_ROOT) not in sys.path:
 
 from common.responses import build_failed_response, build_success_response, utc_now_iso
 from adapters import ollama, vllm
+from backend_auth import backend_headers
 from auth import GatewayAuthError, GatewayClaims, require_gateway_scope, require_model_scope
 from assets import ASSETS_ROOT, AssetTooLargeError, save_tenant_asset
 from tenant_store import (
@@ -469,7 +470,7 @@ async def _generate_impl(request: Request, claims: GatewayClaims):
             upstream = await client.post(
                 target_endpoint,
                 json=forward_payload,
-                headers={"X-Request-ID": request_id},
+                headers={"X-Request-ID": request_id, **backend_headers()},
             )
     except httpx.TimeoutException:
         payload = build_failed_response(
@@ -700,6 +701,7 @@ async def rasterize_document(
         upstream = await client.post(
             f"{DOCUMENT_RASTERIZER_URL}/rasterize",
             json={"tenant_id": claims.tenant_id, "asset_id": asset_id, "mime_type": mime_type},
+            headers=backend_headers(),
         )
     if upstream.status_code != 200:
         raise HTTPException(status_code=upstream.status_code, detail=upstream.json())
@@ -748,6 +750,7 @@ async def plan_with_commercial_provider(
             upstream = await client.post(
                 f"{COMMERCIAL_PLANNER_URL}/generate/plan/{provider}",
                 json=body,
+                headers=backend_headers(),
             )
         except httpx.HTTPError as exc:
             raise HTTPException(

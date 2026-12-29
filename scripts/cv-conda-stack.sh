@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Computer Vision model stack without Docker: conda envs + tmux sessions.
 #
-#   scripts/cv-conda-stack.sh setup    # create the conda envs, JWT secret, registry
+#   scripts/cv-conda-stack.sh setup    # create the conda envs, JWT secret, backend key, registry
 #   scripts/cv-conda-stack.sh start    # render registry, GPU ownership preflight, start every service
 #   scripts/cv-conda-stack.sh stop     # kill this stack's tmux sessions (only those)
 #   scripts/cv-conda-stack.sh status   # sessions + /health of every service
@@ -9,7 +9,8 @@
 # gpu003 profile (docs/computer-vision/gpu003-conda.md): each GPU service runs on
 # the card config/gpu-policy.gpu003.yaml gives it (planner LLM + OCR on card 2,
 # the three detectors on card 3); the document rasterizer and the gateway run on
-# CPU. Everything binds 127.0.0.1; reach the gateway through an SSH tunnel.
+# CPU. Everything binds 127.0.0.1; reach the gateway through an SSH tunnel. The
+# backends accept only requests carrying BACKEND_API_KEY, which the gateway sends.
 # Weights, caches and envs live under CV_ROOT, never in $HOME.
 set -euo pipefail
 
@@ -24,6 +25,7 @@ CV_PLANNER_REVISION="c170c708c41dac9275d15a8fff4eca08d52bab71" # docs/computer-v
 
 ENVS="$CV_ROOT/envs"
 SECRET_FILE="$CV_ROOT/gateway.env"
+BACKEND_KEY_FILE="$CV_ROOT/backend.env"
 REGISTRY="$CV_ROOT/registry.yaml"
 LOGS="$CV_ROOT/logs"
 
@@ -110,13 +112,18 @@ cmd_setup() {
     "torch==2.11.0+cu129" "torchvision==0.26.0+cu129" "torchaudio==2.11.0+cu129" \
     "torchcodec==0.15.0+cu129" "transformers==5.14.1" --extra-index-url https://download.pytorch.org/whl/cu129
 
-  if [[ ! -s "$SECRET_FILE" ]]; then
-    (umask 077 && "$ENVS/model-gateway/bin/python" -c \
-      'import secrets; print("MODEL_GATEWAY_JWT_SECRET=" + secrets.token_urlsafe(48))' >"$SECRET_FILE")
-    echo "wrote new JWT secret to $SECRET_FILE"
-  fi
-  chmod 600 "$SECRET_FILE"
+  new_secret "$SECRET_FILE" MODEL_GATEWAY_JWT_SECRET
+  new_secret "$BACKEND_KEY_FILE" BACKEND_API_KEY
   render_registry
+}
+
+new_secret() { # file VAR: write VAR=<random> to a mode-0600 file unless it has one
+  if [[ ! -s "$1" ]]; then
+    (umask 077 && "$ENVS/model-gateway/bin/python" -c \
+      'import secrets, sys; print(sys.argv[1] + "=" + secrets.token_urlsafe(48))' "$2" >"$1")
+    echo "wrote new $2 to $1"
+  fi
+  chmod 600 "$1"
 }
 
 render_registry() {
@@ -136,9 +143,17 @@ cmd_run() {
   cache_env
   export CUDA_VISIBLE_DEVICES="$card" PYTHONPATH="$REPO/services/vision-common:$REPO/services"
   export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True GATEWAY_ASSETS_ROOT="$CV_ROOT/assets"
+  # Backends require BACKEND_API_KEY and the gateway sends it; refuse to start
+  # without it rather than run a backend open to every local account.
+  set -a
+  # shellcheck disable=SC1090
+  source "$BACKEND_KEY_FILE"
+  set +a
+  [[ -n "${BACKEND_API_KEY:-}" ]] || { echo "no BACKEND_API_KEY in $BACKEND_KEY_FILE; run setup" >&2; exit 1; }
   case "$name" in
     vision-planner)
-      export VLLM_USE_FLASHINFER_SAMPLER=0
+      # vLLM's own key check; env, not --api-key, so the key stays out of `ps`.
+      export VLLM_USE_FLASHINFER_SAMPLER=0 VLLM_API_KEY="$BACKEND_API_KEY"
       exec vllm serve "$CV_PLANNER_MODEL" --revision "$CV_PLANNER_REVISION" \
         --host 127.0.0.1 --port "$port" --max-model-len 8192 --gpu-memory-utilization 0.5 ;;
     vision-ocr)

@@ -5,6 +5,8 @@ from typing import Any
 
 import httpx
 
+from backend_auth import backend_headers
+
 
 class VllmAdapterError(Exception):
     def __init__(self, message: str, status_code: int = 502):
@@ -77,7 +79,7 @@ async def generate(
 
     try:
         async with httpx.AsyncClient(timeout=timeout_seconds, trust_env=False) as client:
-            response = await client.post(endpoint, json=request_body, headers={"X-Request-ID": request_id})
+            response = await client.post(endpoint, json=request_body, headers={"X-Request-ID": request_id, **backend_headers()})
     except httpx.TimeoutException as exc:
         raise VllmAdapterError(f"Request timed out after {int(timeout_seconds)} seconds.", 504) from exc
     except httpx.RequestError as exc:
