@@ -11,12 +11,19 @@ there. `scripts/cv-conda-stack.sh` replaces `docker compose` for this stack.
 | `vision-detection` | `rtdetr-r50vd` | `vision-detection` | 3 | 8121 |
 | `vision-grounding-dino` (OWLv2) | `grounding-dino` | `vision-detection` | 3 | 8124 |
 | `vision-yolox` | `yolox-s` | `vision-detection` | 3 | 8125 |
+| `document-rasterizer` (PDF/TIFF pages) | — | `document-rasterizer` | CPU | 8130 |
 | `model-gateway` | — | `model-gateway` | CPU | 9000 |
 
 Planner + OCR share one card and the detectors the other, the same split as
 gpu004. Cards 0 and 1 belong to Agent-Distillation: the stack never uses them,
 and `config/gpu-policy.gpu003.yaml` makes every start fail closed when a
-foreign process sits on card 2 or 3. Every port binds `127.0.0.1` only.
+foreign process sits on card 2 or 3; each service gets its card from that
+policy. Every port binds `127.0.0.1` only.
+
+The backends (ports 8120-8126 and the document rasterizer on 8130) have no
+authentication of their own: other local accounts on gpu003 can call them
+directly, bypassing the gateway's scoped tokens. Hardening is a Phase R
+follow-up.
 
 Everything lives under `/gpt-lab/long/computer-vision` (`CV_ROOT`):
 
@@ -37,7 +44,7 @@ cd /gpt-lab/long/computer-vision/Host-Inference-Models
 scripts/cv-conda-stack.sh setup
 ```
 
-`setup` is idempotent. It creates the four envs from conda-forge (the Anaconda
+`setup` is idempotent. It creates the five envs from conda-forge (the Anaconda
 default channels' terms are not accepted on this account), installs each
 service's `requirements.txt`, writes a fresh JWT secret if `gateway.env` is
 missing, and renders `registry.yaml`. Weights download on first request

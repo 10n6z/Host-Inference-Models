@@ -6,20 +6,19 @@
 #   scripts/cv-conda-stack.sh stop     # kill this stack's tmux sessions (only those)
 #   scripts/cv-conda-stack.sh status   # sessions + /health of every service
 #
-# Defaults are the gpu003 profile (docs/computer-vision/gpu003-conda.md):
-# planner LLM + OCR share CV_CARD_A, the three detectors share CV_CARD_B, the
-# gateway runs on CPU. Everything binds 127.0.0.1; reach the gateway through an
-# SSH tunnel. Weights, caches and envs live under CV_ROOT, never in $HOME.
+# gpu003 profile (docs/computer-vision/gpu003-conda.md): each GPU service runs on
+# the card config/gpu-policy.gpu003.yaml gives it (planner LLM + OCR on card 2,
+# the three detectors on card 3); the document rasterizer and the gateway run on
+# CPU. Everything binds 127.0.0.1; reach the gateway through an SSH tunnel.
+# Weights, caches and envs live under CV_ROOT, never in $HOME.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SELF="$REPO/scripts/cv-conda-stack.sh"
 
-CV_ROOT="${CV_ROOT:-/gpt-lab/long/computer-vision}"
-CONDA_SH="${CONDA_SH:-$HOME/miniconda3/etc/profile.d/conda.sh}"
-CV_CARD_A="${CV_CARD_A:-GPU-af7ce623-40e3-2e5d-6078-9c609a67a3a6}" # gpu003 card 2
-CV_CARD_B="${CV_CARD_B:-GPU-0279c0e8-8327-de05-c0f7-2ae0e9d2b21d}" # gpu003 card 3
-CV_GPU_POLICY="${CV_GPU_POLICY:-$REPO/config/gpu-policy.gpu003.yaml}"
+CV_ROOT=/gpt-lab/long/computer-vision
+CONDA_SH="$HOME/miniconda3/etc/profile.d/conda.sh"
+GPU_POLICY="$REPO/config/gpu-policy.gpu003.yaml"
 CV_PLANNER_MODEL="mistralai/Mistral-7B-Instruct-v0.3"
 CV_PLANNER_REVISION="c170c708c41dac9275d15a8fff4eca08d52bab71" # docs/computer-vision-model-lock.yaml
 
@@ -28,20 +27,32 @@ SECRET_FILE="$CV_ROOT/gateway.env"
 REGISTRY="$CV_ROOT/registry.yaml"
 LOGS="$CV_ROOT/logs"
 
-# service -> "conda env|GPU card|port". The gateway has no card.
-declare -A SERVICES=(
-  [vision-planner]="vision-planner|$CV_CARD_A|8126"
-  [vision-ocr]="vision-ocr|$CV_CARD_A|8120"
-  [vision-detection]="vision-detection|$CV_CARD_B|8121"
-  [vision-grounding-dino]="vision-detection|$CV_CARD_B|8124"
-  [vision-yolox]="vision-detection|$CV_CARD_B|8125"
-  [model-gateway]="model-gateway||9000"
-)
-# Start order: the planner claims its vLLM memory share before OCR loads.
-ORDER=(vision-planner vision-ocr vision-detection vision-grounding-dino vision-yolox model-gateway)
+# service -> "conda-env port"
+service() {
+  case "$1" in
+    vision-planner) echo "vision-planner 8126" ;;
+    vision-ocr) echo "vision-ocr 8120" ;;
+    vision-detection) echo "vision-detection 8121" ;;
+    vision-grounding-dino) echo "vision-detection 8124" ;;
+    vision-yolox) echo "vision-detection 8125" ;;
+    document-rasterizer) echo "document-rasterizer 8130" ;;
+    model-gateway) echo "model-gateway 9000" ;;
+    *) return 1 ;;
+  esac
+}
+# Services with models in the gateway registry. Start order: the planner claims
+# its vLLM memory share before OCR loads.
+MODELS=(vision-planner vision-ocr vision-detection vision-grounding-dino vision-yolox)
+ORDER=("${MODELS[@]}" document-rasterizer model-gateway)
 
-field() { local IFS='|'; read -r -a f <<<"${SERVICES[$1]}"; echo "${f[$2]:-}"; }
+port() { local s; s="$(service "$1")"; echo "${s#* }"; }
 session() { echo "cv-$1"; }
+# The GPU UUIDs the policy gives a service (comma-separated); empty for CPU services.
+card() {
+  "$ENVS/model-gateway/bin/python" -c 'import sys, yaml
+w = yaml.safe_load(open(sys.argv[1]))["workloads"].get(sys.argv[2])
+print(",".join(w["allowed_gpu_uuids"]) if w else "")' "$GPU_POLICY" "$1"
+}
 
 activate() {
   # shellcheck disable=SC1090
@@ -87,6 +98,7 @@ cmd_setup() {
   for lib in "$ENVS"/vision-ocr/lib/python3.10/site-packages/nvidia/*/lib/lib*.so.[0-9]*; do
     [[ -e "${lib%.so.*}.so" ]] || ln -s "$(basename "$lib")" "${lib%.so.*}.so"
   done
+  make_env document-rasterizer 3.11 -r "$s/document-rasterizer/requirements.txt"
   make_env vision-detection 3.11 -r "$s/vision-detection/requirements.txt" \
     -r "$s/vision-grounding-dino/requirements.txt" -r "$s/vision-yolox/requirements.txt"
   "$ENVS/vision-detection/bin/python" -m pip install --no-deps --no-build-isolation "yolox==0.3.0"
@@ -108,23 +120,22 @@ cmd_setup() {
 }
 
 render_registry() {
-  local services=() name
-  for name in "${ORDER[@]}"; do [[ "$name" == model-gateway ]] || services+=("$name"); done
   "$ENVS/model-gateway/bin/python" "$REPO/scripts/render-host-registry.py" \
-    --services "$(IFS=,; echo "${services[*]}")" \
+    --services "$(IFS=,; echo "${MODELS[*]}")" \
     "$REPO/model-gateway/registry.yaml" "$REGISTRY"
 }
 
 # Runs one service in the foreground; `start` wraps this in a tmux session, so the
 # environment comes from here and not from the (long-lived) tmux server.
 cmd_run() {
-  local name="$1" env card port
-  [[ -n "${SERVICES[$name]:-}" ]] || { echo "unknown service: $name" >&2; exit 1; }
-  env="$(field "$name" 0)" card="$(field "$name" 1)" port="$(field "$name" 2)"
+  local name="$1" env port card
+  service "$name" >/dev/null || { echo "unknown service: $name" >&2; exit 1; }
+  read -r env port <<<"$(service "$name")"
+  card="$(card "$name")"
   activate "$env"
   cache_env
   export CUDA_VISIBLE_DEVICES="$card" PYTHONPATH="$REPO/services/vision-common:$REPO/services"
-  export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+  export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True GATEWAY_ASSETS_ROOT="$CV_ROOT/assets"
   case "$name" in
     vision-planner)
       export VLLM_USE_FLASHINFER_SAMPLER=0
@@ -140,8 +151,8 @@ cmd_run() {
       source "$SECRET_FILE"
       set +a
       export MODEL_REGISTRY_PATH="$REGISTRY" OUTPUT_ROOT="$CV_ROOT/outputs"
-      export GATEWAY_ASSETS_ROOT="$CV_ROOT/assets" GATEWAY_PUBLIC_BASE_URL=http://localhost:9000
-      export GATEWAY_TIMEOUT_SECONDS="${GATEWAY_TIMEOUT_SECONDS:-600}"
+      export GATEWAY_PUBLIC_BASE_URL=http://localhost:9000 GATEWAY_TIMEOUT_SECONDS=600
+      export DOCUMENT_RASTERIZER_URL=http://127.0.0.1:8130
       cd "$REPO/model-gateway"
       exec uvicorn main:app --host 127.0.0.1 --port "$port" ;;
   esac
@@ -151,15 +162,16 @@ cmd_run() {
 
 cmd_start() {
   mkdir -p "$LOGS"
-  local name s
+  local name s card
   render_registry # picks up registry changes from a git pull
   for name in "${ORDER[@]}"; do
     s="$(session "$name")"
     if tmux has-session -t "=$s" 2>/dev/null; then echo "$s already running"; continue; fi
-    if [[ -n "$(field "$name" 1)" ]]; then
+    card="$(card "$name")"
+    if [[ -n "$card" ]]; then
       # Fail closed when a foreign process sits on this service's card.
       "$ENVS/model-gateway/bin/python" "$REPO/scripts/check-gpu-ownership.py" \
-        --policy "$CV_GPU_POLICY" --target-service "$name" --json \
+        --policy "$GPU_POLICY" --target-service "$name" --json \
         --metrics-path "$CV_ROOT/metrics/gpu_ownership.prom"
     fi
     tmux new-session -d -s "$s" "'$SELF' run $name >>'$LOGS/$name.log' 2>&1"
@@ -169,7 +181,7 @@ cmd_start() {
   for name in "${ORDER[@]}"; do wait_health "$name" 120 || true; done
 }
 
-health_url() { echo "http://127.0.0.1:$(field "$1" 2)/health"; }
+health_url() { echo "http://127.0.0.1:$(port "$1")/health"; }
 
 wait_health() { # name attempts(2s)
   local i
@@ -205,6 +217,5 @@ case "${1:-}" in
   stop) cmd_stop ;;
   status) cmd_status ;;
   run) cmd_run "${2:?service name}" ;;
-  render-registry) render_registry ;;
-  *) echo "usage: $0 setup|start|stop|status|run <service>|render-registry" >&2; exit 1 ;;
+  *) echo "usage: $0 setup|start|stop|status|run <service>" >&2; exit 1 ;;
 esac

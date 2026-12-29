@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -39,21 +41,40 @@ STACK_SERVICES = [
 ]
 
 
-def _stack_services_in_script() -> list[str]:
-    """The ORDER array of scripts/cv-conda-stack.sh, so the tests follow the script."""
-    for line in (ROOT / "scripts/cv-conda-stack.sh").read_text().splitlines():
-        if line.startswith("ORDER=("):
-            return line[len("ORDER=(") : -1].split()
-    raise AssertionError("ORDER not found")
+def _expected_ports() -> dict[str, int]:
+    """Vision ports from the gateway registry; the rasterizer's from the gateway's
+    DOCUMENT_RASTERIZER_URL default (8130); the gateway's from the README (9000)."""
+    services = yaml.safe_load((ROOT / "model-gateway/registry.yaml").read_text())["services"]
+    ports = {name: urlsplit(services[name]["base_url"]).port for name in STACK_SERVICES}
+    return {**ports, "document-rasterizer": 8130, "model-gateway": 9000}
 
 
-def test_script_starts_the_tested_services():
-    assert _stack_services_in_script() == [*STACK_SERVICES, "model-gateway"]
+def _stub(path: Path, body: str) -> None:
+    path.write_text("#!/bin/sh\n" + body)
+    path.chmod(0o755)
+
+
+def test_status_reports_every_service_on_its_localhost_port(tmp_path):
+    # tmux knows cv-vision-ocr and cv-model-gateway; only vision-ocr answers /health.
+    _stub(tmp_path / "tmux", 'case "$3" in =cv-vision-ocr|=cv-model-gateway) exit 0 ;; esac\nexit 1\n')
+    _stub(tmp_path / "curl", 'for a; do url="$a"; done\n[ "$url" = http://127.0.0.1:8120/health ]\n')
+    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/cv-conda-stack.sh"), "status"],
+        capture_output=True, text=True, env=env, check=True,
+    )
+    rows = {name: (state, url) for name, state, url in (line.split() for line in result.stdout.splitlines())}
+    assert {name: urlsplit(url).port for name, (_, url) in rows.items()} == _expected_ports()
+    assert all(urlsplit(url).hostname == "127.0.0.1" for _, url in rows.values())
+    states = {name: state for name, (state, _) in rows.items()}
+    assert states.pop("vision-ocr") == "healthy"
+    assert states.pop("model-gateway") == "session"
+    assert set(states.values()) == {"down"}
 
 
 def test_render_points_vision_models_at_localhost():
     registry = yaml.safe_load((ROOT / "model-gateway/registry.yaml").read_text())
-    rendered = render_registry.render(registry, STACK_SERVICES, "127.0.0.1")
+    rendered = render_registry.render(registry, STACK_SERVICES)
 
     assert set(rendered["services"]) == set(STACK_SERVICES)
     assert {entry["service"] for entry in rendered["models"].values()} == set(STACK_SERVICES)
@@ -71,7 +92,7 @@ def test_render_points_vision_models_at_localhost():
 
 def test_render_rejects_unknown_service():
     with pytest.raises(ValueError, match="not in registry"):
-        render_registry.render({"services": {}, "models": {}}, ["vision-ocr"], "127.0.0.1")
+        render_registry.render({"services": {}, "models": {}}, ["vision-ocr"])
 
 
 def test_render_cli_writes_file(tmp_path):
