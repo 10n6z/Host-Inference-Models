@@ -1,0 +1,48 @@
+version: 1
+# gpu003 (4x L40S): the Computer Vision stack owns cards 2 and 3 only, with the
+# same split as gpu004 -- planner LLM + OCR on one card, detectors on the other.
+# Cards 0 and 1 belong to Agent-Distillation; they are listed only because the
+# ownership check refuses any visible GPU the policy does not name.
+workloads:
+  vision-planner:
+    allowed_gpu_uuids:
+      - GPU-af7ce623-40e3-2e5d-6078-9c609a67a3a6 # card 2
+    allowed_process_patterns:
+      - vision-planner
+      - vllm
+    co_residency_group: vision-gpu-2
+  vision-ocr:
+    allowed_gpu_uuids:
+      - GPU-af7ce623-40e3-2e5d-6078-9c609a67a3a6 # card 2
+    allowed_process_patterns:
+      - vision-ocr
+      - paddle
+    co_residency_group: vision-gpu-2
+  vision-detection:
+    allowed_gpu_uuids:
+      - GPU-0279c0e8-8327-de05-c0f7-2ae0e9d2b21d # card 3
+    allowed_process_patterns:
+      - vision-detection
+      - yolox
+      - grounding-dino
+    co_residency_group: vision-gpu-3
+  vision-grounding-dino:
+    allowed_gpu_uuids:
+      - GPU-0279c0e8-8327-de05-c0f7-2ae0e9d2b21d # card 3
+    allowed_process_patterns:
+      - vision-detection
+      - grounding-dino
+    co_residency_group: vision-gpu-3
+  vision-yolox:
+    allowed_gpu_uuids:
+      - GPU-0279c0e8-8327-de05-c0f7-2ae0e9d2b21d # card 3
+    allowed_process_patterns:
+      - vision-detection
+      - yolox
+    co_residency_group: vision-gpu-3
+  agent-distillation:
+    allowed_gpu_uuids:
+      - GPU-f81c76bf-74e1-b8a6-e281-5b50b2040658 # card 0
+      - GPU-43bac1d8-d523-5b94-23ab-70f14f377a6d # card 1
+    allowed_process_patterns:
+      - "*"
