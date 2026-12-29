@@ -24,7 +24,7 @@ WORKDIR /app
 COPY services/vision-detection/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
-COPY services/vision-common/backend_auth.py /app/backend_auth.py
+COPY services/vision-common/vision_backend_auth.py /app/vision_backend_auth.py
 COPY services/vision-common/vision_common_metrics.py /app/vision_common_metrics.py
 COPY services/vision-detection/main.py /app/main.py
 

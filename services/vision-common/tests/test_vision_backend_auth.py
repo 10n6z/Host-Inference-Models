@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend_auth import require_backend_key
+from vision_backend_auth import require_backend_key
 
 KEY = "backend-test-key"
 
@@ -36,10 +36,10 @@ def test_accepts_the_right_key(client, monkeypatch):
     assert response.status_code == 200
 
 
-def test_health_and_metrics_stay_open(client, monkeypatch):
+def test_only_health_stays_open(client, monkeypatch):
     monkeypatch.setenv("BACKEND_API_KEY", KEY)
     assert client.get("/health").status_code == 200
-    assert client.get("/metrics").status_code == 200
+    assert client.get("/metrics").status_code == 401
 
 
 def test_no_key_configured_leaves_backend_open(client, monkeypatch):

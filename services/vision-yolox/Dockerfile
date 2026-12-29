@@ -33,7 +33,7 @@ RUN pip install --no-cache-dir -r /app/requirements.txt
 # pre-compile optional training-only ops, which we don't need either).
 RUN pip install --no-cache-dir --no-deps --no-build-isolation "yolox==0.3.0"
 
-COPY services/vision-common/backend_auth.py /app/backend_auth.py
+COPY services/vision-common/vision_backend_auth.py /app/vision_backend_auth.py
 COPY services/vision-common/vision_common_metrics.py /app/vision_common_metrics.py
 COPY services/vision-yolox/main.py /app/main.py
 

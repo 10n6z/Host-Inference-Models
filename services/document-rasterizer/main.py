@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from rasterizer import PageError, RasterizedPage, RasterizerError, rasterize_pdf, rasterize_tiff
-from backend_auth import require_backend_key
+from vision_backend_auth import require_backend_key
 from vision_common_metrics import VISION_METRICS_CONTENT_TYPE, build_vision_metrics
 
 logger = logging.getLogger("document-rasterizer")

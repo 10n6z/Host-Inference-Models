@@ -1,7 +1,7 @@
 """Shared-secret check for the vision backends: only the gateway may call them.
 
 Mount on the app (``FastAPI(..., dependencies=[Depends(require_backend_key)])``).
-When BACKEND_API_KEY is set, every route but /health and /metrics needs
+When BACKEND_API_KEY is set, every route but /health needs
 ``Authorization: Bearer <BACKEND_API_KEY>``, the header the gateway sends and the
 one vLLM's own key check (VLLM_API_KEY) reads. Unset, the check is off: the
 gpu004 compose deployment does not configure a key and keeps working unchanged.
@@ -14,8 +14,8 @@ import os
 
 from fastapi import HTTPException, Request
 
-# Liveness and Prometheus scrapes stay open, as vLLM leaves them.
-OPEN_PATHS = frozenset({"/health", "/metrics"})
+# Liveness stays open for cv-conda-stack.sh status/start.
+OPEN_PATHS = frozenset({"/health"})
 
 
 def require_backend_key(request: Request) -> None:

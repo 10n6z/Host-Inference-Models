@@ -26,8 +26,8 @@ Other local accounts on gpu003 can reach every `127.0.0.1` port, so each
 backend (ports 8120-8125 and the document rasterizer on 8130) requires a shared
 key, `BACKEND_API_KEY` in `backend.env`, that only this account can read. The
 gateway sends it as `Authorization: Bearer <key>` on every backend call; a call
-without it gets `401`. `/health` and `/metrics` stay open so `status` and
-health checks work.
+without it gets `401`. Only `/health` stays open, so `status` and health
+checks work.
 
 - **vLLM planner:** vLLM's own key check, given the key as `VLLM_API_KEY` (not
   `--api-key`, which would put it in `ps` output), guards only paths under
@@ -39,7 +39,7 @@ health checks work.
   registry endpoint's host and port are then ignored). The key check stays on
   as well.
 - **FastAPI backends:** one shared dependency,
-  `services/vision-common/backend_auth.py`, mounted on each app. One header for
+  `services/vision-common/vision_backend_auth.py`, mounted on each app. One header for
   all backends means one line on the gateway side
   (`model-gateway/backend_auth.py`).
 - **Unix socket for the planner only:** the FastAPI key check covers the whole
