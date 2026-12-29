@@ -20,6 +20,7 @@ import binascii
 import io
 import logging
 import os
+import threading
 from typing import Any
 
 import numpy as np
@@ -51,20 +52,27 @@ LANGUAGE_MAP = {
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
 
 _ocr_pool: dict[str, Any] = {}
+# Paddle predictors are not thread-safe, and the sync route runs in uvicorn's
+# threadpool: concurrent .ocr() calls on one engine corrupt its tensors and
+# silently drop lines. Each engine gets its own lock; _pool_lock guards init.
+_ocr_locks: dict[str, threading.Lock] = {}
+_pool_lock = threading.Lock()
 
 
 def _get_ocr(lang: str):
     # Lazy-import so imports do not fail readiness before the container has weights.
     from paddleocr import PaddleOCR
 
-    if lang not in _ocr_pool:
-        logger.info("loading PaddleOCR model lang=%s", lang)
-        _ocr_pool[lang] = PaddleOCR(
-            use_angle_cls=True,
-            lang=lang,
-            show_log=False,
-        )
-    return _ocr_pool[lang]
+    with _pool_lock:
+        if lang not in _ocr_pool:
+            logger.info("loading PaddleOCR model lang=%s", lang)
+            _ocr_locks[lang] = threading.Lock()
+            _ocr_pool[lang] = PaddleOCR(
+                use_angle_cls=True,
+                lang=lang,
+                show_log=False,
+            )
+    return _ocr_pool[lang], _ocr_locks[lang]
 
 
 class OcrRequest(BaseModel):
@@ -117,12 +125,12 @@ def metrics() -> Response:
 def ocr(payload: OcrRequest) -> OcrResponse:
     image = _decode_image(payload.image)
     lang = LANGUAGE_MAP.get(payload.language.lower(), DEFAULT_LANG)
-    ocr_engine = _get_ocr(lang)
+    ocr_engine, ocr_lock = _get_ocr(lang)
 
     # PaddleOCR expects BGR channel order when handed a numpy array (OpenCV
     # convention). PIL decodes RGB, so swap channels or R/B are inverted.
     arr = np.array(image)[:, :, ::-1]  # RGB -> BGR, HxWx3
-    with _metrics.observe_inference(MODEL_ID):
+    with ocr_lock, _metrics.observe_inference(MODEL_ID):
         try:
             raw_results = ocr_engine.ocr(arr, cls=True)
         except Exception as exc:  # pragma: no cover
