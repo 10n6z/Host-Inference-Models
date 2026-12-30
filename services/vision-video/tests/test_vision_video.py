@@ -365,3 +365,68 @@ def test_backend_key_is_required(client, square_clip, monkeypatch):
     ok = client.post(f"/videos/{square_clip}/analyze", params={"tenant_id": TENANT},
                      json={"mode": "track"}, headers={"Authorization": f"Bearer {KEY}"})
     assert ok.status_code == 200
+
+
+def _install_fake_yolox(monkeypatch, batches):
+    """torch and yolox stand-ins, so the real vision-yolox runner loads without a GPU.
+    The fake model's postprocess returns one person box (YOLOX rows) per image."""
+    import contextlib
+
+    class Tensor:
+        def __init__(self, array):
+            self.array = array
+
+        def to(self, device):
+            return self
+
+    class Model:
+        def load_state_dict(self, state):
+            pass
+
+        def to(self, device):
+            return self
+
+        def eval(self):
+            return self
+
+        def __call__(self, batch):
+            batches.append(len(batch.array))
+            return batch
+
+    class Rows(list):
+        def tolist(self):
+            return list(self)
+
+    def postprocess(raw, num_classes, conf_thre, nms_thre):
+        # x0, y0, x1, y1, obj_conf, class_conf, class_idx (0 = person), in letterbox pixels
+        return [Rows([[10.0, 20.0, 110.0, 220.0, 0.95, 0.95, 0]]) for _ in raw.array]
+
+    torch = SimpleNamespace(
+        from_numpy=Tensor,
+        inference_mode=contextlib.nullcontext,
+        cuda=SimpleNamespace(is_available=lambda: False),
+        hub=SimpleNamespace(load_state_dict_from_url=lambda url, map_location=None: {"model": {}}),
+    )
+    yolox_exp = SimpleNamespace(get_exp=lambda exp_name: SimpleNamespace(get_model=Model))
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "yolox", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "yolox.exp", yolox_exp)
+    monkeypatch.setitem(sys.modules, "yolox.utils", SimpleNamespace(postprocess=postprocess))
+
+
+def test_track_runs_through_the_real_yolox_runner(service, assets, monkeypatch, square_clip, request):
+    # The other tests replace detect_batch; this one loads services/vision-yolox/main.py
+    # the way the deployed service does. On gpu003 that load failed with
+    # "PydanticUndefinedAnnotation: name 'Detection' is not defined" and every track call was a 500.
+    batches = []
+    _install_fake_yolox(monkeypatch, batches)
+    request.addfinalizer(lambda: sys.modules.pop("vision_yolox_runner", None))
+    monkeypatch.setattr(service, "ASSETS_ROOT", assets)
+    monkeypatch.delenv("BACKEND_API_KEY", raising=False)
+
+    response = _analyze(TestClient(service.app), square_clip, mode="track")
+
+    assert response.status_code == 200, response.text
+    assert batches == [8] * 15
+    detections = [d for f in response.json()["frames"] for d in f["detections"]]
+    assert detections and {d["label"] for d in detections} == {"person"}
