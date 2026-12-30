@@ -9,6 +9,8 @@ file the gateway stored under GATEWAY_ASSETS_ROOT/<tenant>/<asset>.
     GET  /videos/{asset_id}/frames/{index}?tenant_id=...   -> image/png of that sampled frame
 
 Frames are analysed at min(30 fps, native rate), resized to a 640 px long side,
+each reported at its own timestamp (ts; equal to index / effective_fps only for
+constant-frame-rate video),
 run through the vision-yolox runner 8 at a time, and tracked by one ByteTrack
 tracker per request (trackers 2.7.2, ReID off). Boxes are in source pixels.
 Only confirmed tracks are returned; frames with no detections are omitted.

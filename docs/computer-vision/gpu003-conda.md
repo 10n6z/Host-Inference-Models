@@ -125,4 +125,9 @@ with `{"mode": "track"}` (or `"keyframes"`) and a token whose tasks include
 of H.264/H.265/VP8/VP9/AV1, at 30 fps (every frame of a slower source), and
 returns the tracked detections per frame; `GET /videos/<asset id>/frames/<index>`
 returns one analysed frame as PNG. The contract is GPT-Lab-Sandbox's
-`docs/superpowers/specs/2026-10-27-yolox-video-analysis-design.md` §4.
+`docs/superpowers/specs/2026-10-27-yolox-video-analysis-design.md` §4, with one
+difference for variable-frame-rate clips: each analysed frame's `ts` is that
+frame's own timestamp (seconds from the stream start), and `effective_fps` is
+the analysis rate cap (`sample_fps`, capped at the source's nominal rate) that
+the tracker runs at. For constant-frame-rate video `ts` equals
+`index / effective_fps`; for variable-frame-rate video it doesn't, so use `ts`.
