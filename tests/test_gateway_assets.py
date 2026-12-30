@@ -43,14 +43,12 @@ def _authorized_headers(**claims):
     return {"Authorization": f"Bearer {_token(**claims)}"}
 
 
-@pytest.fixture
-def gateway_module(monkeypatch, tmp_path):
+def _import_gateway(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(GATEWAY_DIR))
     monkeypatch.syspath_prepend(str(SERVICES_DIR))
     monkeypatch.setenv("MODEL_REGISTRY_PATH", str(GATEWAY_DIR / "registry.yaml"))
     monkeypatch.setenv("MODEL_GATEWAY_JWT_SECRET", SECRET)
     monkeypatch.setenv("GATEWAY_ASSETS_ROOT", str(tmp_path / "assets"))
-    monkeypatch.setenv("GATEWAY_MAX_ASSET_BYTES", "16")
     for name in ("main", "assets", "tenant_store"):
         if name in sys.modules:
             del sys.modules[name]
@@ -58,8 +56,31 @@ def gateway_module(monkeypatch, tmp_path):
 
 
 @pytest.fixture
+def gateway_module(monkeypatch, tmp_path):
+    monkeypatch.setenv("GATEWAY_MAX_ASSET_BYTES", "16")
+    return _import_gateway(monkeypatch, tmp_path)
+
+
+@pytest.fixture
 def client(gateway_module):
     return TestClient(gateway_module.app)
+
+
+@pytest.fixture
+def default_limits_client(monkeypatch, tmp_path):
+    monkeypatch.delenv("GATEWAY_MAX_ASSET_BYTES", raising=False)
+    return TestClient(_import_gateway(monkeypatch, tmp_path).app)
+
+
+MB = 1024 * 1024
+
+
+def _upload(client, size, mime_type):
+    return client.post(
+        "/assets",
+        headers=_authorized_headers(),
+        files={"file": ("upload", io.BytesIO(b"x" * size), mime_type)},
+    )
 
 
 def test_upload_asset_requires_a_gateway_token(client):
@@ -141,3 +162,24 @@ def test_tenant_cannot_read_another_tenants_job(client, gateway_module):
     assert same_tenant.status_code == 200
     assert same_tenant.json()["status"] == "running"
     assert other_tenant.status_code == 404
+
+
+def test_documents_keep_the_50_mb_upload_limit(default_limits_client):
+    # The plan bounds one PDF/TIFF at 50 MB.
+    assert _upload(default_limits_client, 60 * MB, "application/pdf").status_code == 413
+
+
+def test_videos_may_be_uploaded_up_to_100_mb(default_limits_client):
+    # The video design bounds an uploaded clip at 100 MB.
+    assert _upload(default_limits_client, 60 * MB, "video/mp4").status_code == 200
+    assert _upload(default_limits_client, 100 * MB + 1, "video/mp4").status_code == 413
+
+
+def test_a_large_upload_labelled_video_cannot_be_rasterized(default_limits_client):
+    asset_id = _upload(default_limits_client, 60 * MB, "video/mp4").json()["id"]
+    response = default_limits_client.post(
+        f"/documents/{asset_id}/rasterize",
+        headers=_authorized_headers(),
+        json={"mime_type": "application/pdf"},
+    )
+    assert response.status_code == 413

@@ -11,6 +11,8 @@ from tenant_store import TenantAsset, record_asset
 
 # 50 MB matches the plan's bounded-document upload ceiling (one PDF/TIFF).
 MAX_ASSET_BYTES = int(os.getenv("GATEWAY_MAX_ASSET_BYTES", str(50 * 1024 * 1024)))
+# vision-video's bound on an uploaded clip (video/* uploads only).
+MAX_VIDEO_ASSET_BYTES = 100 * 1024 * 1024
 ASSETS_ROOT = Path(
     os.getenv("GATEWAY_ASSETS_ROOT", "/gpt-lab/long/computer-vision/assets")
 )
@@ -28,6 +30,8 @@ async def save_tenant_asset(tenant_id: str, upload: UploadFile) -> TenantAsset:
     destination = destination_dir / asset_id
     digest = hashlib.sha256()
     size = 0
+    is_video = (upload.content_type or "").startswith("video/")
+    limit = MAX_VIDEO_ASSET_BYTES if is_video else MAX_ASSET_BYTES
     try:
         with destination.open("wb") as handle:
             while True:
@@ -35,7 +39,7 @@ async def save_tenant_asset(tenant_id: str, upload: UploadFile) -> TenantAsset:
                 if not chunk:
                     break
                 size += len(chunk)
-                if size > MAX_ASSET_BYTES:
+                if size > limit:
                     raise AssetTooLargeError()
                 digest.update(chunk)
                 handle.write(chunk)

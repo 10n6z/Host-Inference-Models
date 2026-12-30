@@ -190,7 +190,7 @@ def analyze(asset_id: str, request: AnalyzeRequest, tenant_id: str = Query(..., 
     started = time.perf_counter()
     with _metrics.observe_inference(MODEL_ID):
         info = probe(path)  # duration and codec bounds, before any frame is decoded
-        _, effective_fps = plan_sampling(info.fps, request.sample_fps)
+        effective_fps = plan_sampling(info.fps, request.sample_fps)
         if request.mode == "keyframes":
             sampled, result = _keyframes(path, request, effective_fps)
         else:

@@ -178,8 +178,6 @@ cmd_run() {
       export MODEL_REGISTRY_PATH="$REGISTRY" OUTPUT_ROOT="$CV_ROOT/outputs"
       export GATEWAY_PUBLIC_BASE_URL=http://localhost:9000 GATEWAY_TIMEOUT_SECONDS=600
       export DOCUMENT_RASTERIZER_URL=http://127.0.0.1:8130 VLLM_UDS="$PLANNER_SOCK"
-      # POST /assets takes the uploaded videos too; the video bound is 100 MB.
-      export GATEWAY_MAX_ASSET_BYTES=104857600
       cd "$REPO/model-gateway"
       exec uvicorn main:app --host 127.0.0.1 --port "$port" ;;
   esac

@@ -39,11 +39,16 @@ class VideoInfo:
     codec: str
 
 
-def plan_sampling(source_fps: float, sample_fps: float) -> tuple[int, float]:
-    """(step, effective_fps): take every step-th native frame. effective_fps is the
-    rate that step really gives (source_fps / step), so ts = index / effective_fps."""
-    step = max(1, round(source_fps / min(sample_fps, source_fps)))
-    return step, source_fps / step
+def plan_sampling(source_fps: float, sample_fps: float) -> float:
+    """effective_fps: never above the request or the source. Sampled frame N is
+    the first frame at or after N / effective_fps seconds, so ts = index / effective_fps."""
+    return min(sample_fps, source_fps)
+
+
+def _slot_pts(stream, start: int, fps: float, ts: float) -> float:
+    """Lowest pts of the frame that shows ts seconds from the first frame: half a
+    native frame of slack absorbs rounding in the container's timestamps."""
+    return start + int(ts / stream.time_base) - 0.5 / fps / stream.time_base
 
 
 def _open(path: Path):
@@ -93,20 +98,24 @@ def sample_frames(path: Path, sample_fps: float, max_frames: int) -> Iterator[tu
     container, stream = _open(path)
     with container:
         info = _probe(container, stream)
-        step, _ = plan_sampling(info.fps, sample_fps)
+        effective_fps = plan_sampling(info.fps, sample_fps)
         size = _scaled_size(info.width, info.height)
         start = stream.start_time or 0
         index = 0
         try:
-            for native, frame in enumerate(container.decode(stream)):
-                if frame.pts is not None and (frame.pts - start) * stream.time_base > MAX_DURATION_S:
-                    raise _too_long()
-                if native % step:
+            for frame in container.decode(stream):
+                if frame.pts is None:
                     continue
-                yield index, frame.to_image(width=size[0], height=size[1])
-                index += 1
-                if index >= max_frames:
-                    return
+                if (frame.pts - start) * stream.time_base > MAX_DURATION_S:
+                    raise _too_long()
+                image = None
+                while frame.pts >= _slot_pts(stream, start, info.fps, index / effective_fps):
+                    if image is None:
+                        image = frame.to_image(width=size[0], height=size[1])
+                    yield index, image
+                    index += 1
+                    if index >= max_frames:
+                        return
         except av.FFmpegError as exc:
             raise VideoError(422, "UNDECODABLE_VIDEO", "the video can't be decoded") from exc
 
@@ -118,12 +127,11 @@ def frame_png(path: Path, ts: float) -> bytes | None:
     with container:
         info = _probe(container, stream)
         start = stream.start_time or 0
-        target = start + int(ts / stream.time_base)
-        tolerance = 0.5 / info.fps / stream.time_base  # half a native frame, in pts units
+        target = _slot_pts(stream, start, info.fps, ts)
         try:
-            container.seek(target, stream=stream, backward=True, any_frame=False)
+            container.seek(int(target), stream=stream, backward=True, any_frame=False)
             for frame in container.decode(stream):
-                if frame.pts is not None and frame.pts >= target - tolerance:
+                if frame.pts is not None and frame.pts >= target:
                     buffer = io.BytesIO()
                     frame.to_image().save(buffer, format="PNG")
                     return buffer.getvalue()

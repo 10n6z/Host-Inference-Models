@@ -118,7 +118,8 @@ with `{"model": "pp-ocr-v4", "input": {"image": "<base64>"}}` (OCR returns
 (detection returns `detections`).
 
 Video goes through `vision-video`: upload the clip with `POST /assets`
-(multipart `file`, at most 100 MB), then `POST /videos/<asset id>/analyze`
+(multipart `file` with a `video/*` content type, at most 100 MB; other
+uploads stay at 50 MB), then `POST /videos/<asset id>/analyze`
 with `{"mode": "track"}` (or `"keyframes"`) and a token whose tasks include
 `video-analysis` and whose models include `yolox-s`. It decodes at most 120 s
 of H.264/H.265/VP8/VP9/AV1, at 30 fps (every frame of a slower source), and

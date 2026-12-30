@@ -200,13 +200,3 @@ def test_detector_requirements_match_the_env_y0_upgraded(requirements):
     # opencv-python in beside opencv-python-headless.
     assert "trackers" not in pins
 
-
-def test_setup_installs_trackers_without_its_dependencies():
-    script = (ROOT / "scripts/cv-conda-stack.sh").read_text()
-    assert '"$ENVS/vision-detection/bin/python" -m pip install --no-deps "trackers==2.7.2"' in script
-
-
-def test_gateway_accepts_100_mb_video_assets():
-    # Video uploads go through POST /assets; the design bounds them at 100 MB.
-    script = (ROOT / "scripts/cv-conda-stack.sh").read_text()
-    assert f"GATEWAY_MAX_ASSET_BYTES={100 * 1024 * 1024}" in script

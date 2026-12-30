@@ -29,7 +29,7 @@ from common.responses import build_failed_response, build_success_response, utc_
 from adapters import ollama, vllm
 from backend_auth import backend_headers
 from auth import GatewayAuthError, GatewayClaims, require_gateway_scope, require_model_scope
-from assets import ASSETS_ROOT, AssetTooLargeError, save_tenant_asset
+from assets import ASSETS_ROOT, MAX_ASSET_BYTES, AssetTooLargeError, save_tenant_asset
 from tenant_store import (
     TenantGatewayJob,
     get_asset as get_tenant_asset,
@@ -698,6 +698,9 @@ async def rasterize_document(
     mime_type = body.get("mime_type")
     if not isinstance(mime_type, str) or not mime_type:
         raise HTTPException(status_code=422, detail={"code": "INVALID_INPUT", "message": "mime_type is required"})
+    asset = get_tenant_asset(claims.tenant_id, asset_id)
+    if asset is not None and asset.byte_length > MAX_ASSET_BYTES:
+        raise HTTPException(status_code=413, detail={"code": "ASSET_TOO_LARGE", "message": "Document exceeds the size limit"})
     async with httpx.AsyncClient(timeout=GATEWAY_TIMEOUT_SECONDS, trust_env=False) as client:
         upstream = await client.post(
             f"{DOCUMENT_RASTERIZER_URL}/rasterize",

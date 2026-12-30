@@ -146,6 +146,51 @@ def test_60_fps_source_is_sampled_down_to_30(client, square_clip_60fps):
     assert body["video"]["sampled_frames"] == 120
 
 
+def test_40_fps_source_is_analysed_at_30_not_above(client, assets):
+    # The plan caps analysis at 30 fps; one native frame in four is dropped.
+    body = _track(client, _write_clip(assets, "square40", fps=40, seconds=4))
+    assert body["video"]["effective_fps"] == 30.0
+    assert body["video"]["sampled_frames"] == 30 * 4
+
+
+def _write_vfr_clip(assets: Path, name: str) -> list[float]:
+    """2 s at 30 fps, 3 s at 10 fps (a phone dropping frames), 2 s at 30 fps; the
+    square moves 40 px a frame. Returns each frame's time in seconds."""
+    times = [i / 30 for i in range(60)] + [2 + i / 10 for i in range(30)] + [5 + i / 30 for i in range(60)]
+    with av.open(str(assets / TENANT / name), "w", format="mp4") as container:
+        stream = container.add_stream("h264", rate=30)
+        stream.width, stream.height, stream.pix_fmt = 640, 360, "yuv420p"
+        stream.time_base = Fraction(1, 1000)
+        stream.codec_context.time_base = Fraction(1, 1000)
+        for i, t in enumerate(times):
+            rgb = np.zeros((360, 640, 3), dtype=np.uint8)
+            x = _square_x(i, 640)
+            rgb[100:100 + SQUARE, x:x + SQUARE] = 255
+            frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            frame.pts = round(t * 1000)
+            frame.time_base = Fraction(1, 1000)
+            container.mux(stream.encode(frame))
+        container.mux(stream.encode())
+    return times
+
+
+def test_variable_frame_rate_frames_match_their_ts_and_the_frame_endpoint(client, assets):
+    times = _write_vfr_clip(assets, "vfr")
+    body = _track(client, "vfr")
+    fps = body["video"]["effective_fps"]
+    assert fps < 30  # 150 frames over 7 s
+    for frame in body["frames"][::7]:
+        x = frame["detections"][0]["box"]["x"]
+        # The frame endpoint returns the picture that was analysed ...
+        image = Image.open(io.BytesIO(_frame(client, "vfr", frame["index"]).content))
+        xs = np.nonzero(np.asarray(image.convert("L"))[100 + SQUARE // 2] > 128)[0]
+        assert xs.min() == pytest.approx(x, abs=3)
+        # ... and it is the native frame shown at ts: within one 30 fps frame before
+        # it, or the next frame after it (the widest gap is 0.1 s).
+        shown = [t for i, t in enumerate(times) if abs(_square_x(i, 640) - x) <= 3]
+        assert any(frame["ts"] - 1 / 30 <= t <= frame["ts"] + 0.1 + 1e-6 for t in shown), frame
+
+
 def test_25_fps_source_uses_every_native_frame(client, square_clip_25fps):
     body = _track(client, square_clip_25fps)
     assert body["video"]["effective_fps"] == 25.0
