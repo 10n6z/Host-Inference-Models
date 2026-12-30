@@ -135,3 +135,25 @@ def test_detect_drops_out_of_range_class_index(client, service_module):
 
     assert response.status_code == 200
     assert response.json()["detections"] == []
+
+
+def test_detect_batch_runs_one_forward_pass_and_returns_one_list_per_image(service_module):
+    # vision-video calls this with 8 frames at a time; detect() is the batch of one.
+    calls = []
+
+    def postprocess(raw, num_classes, conf_thre, nms_thre):
+        calls.append(conf_thre)
+        return [
+            _FakeResultTensor([[10.0, 10.0, 60.0, 40.0, 0.9, 0.9, 0]]),
+            None,
+        ]
+
+    _install_fake_model(service_module, None)
+    service_module._model_state["postprocess"] = postprocess
+    images = [Image.new("RGB", (100, 100)), Image.new("RGB", (100, 50))]
+
+    results = service_module.detect_batch(images, 0.3)
+
+    assert calls == [0.3]
+    assert [len(r) for r in results] == [1, 0]
+    assert results[0][0].label == "person"

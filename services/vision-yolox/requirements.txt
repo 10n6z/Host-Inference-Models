@@ -4,8 +4,16 @@ python-multipart==0.0.30
 pydantic==2.9.2
 prometheus_client==0.26.0
 
-numpy==1.26.4
+numpy==2.2.6
 pillow==11.0.0
+# vision-video (PyAV decode + ByteTrack) runs in this env too. trackers==2.7.2 is
+# installed --no-deps by scripts/cv-conda-stack.sh (it would pull opencv-python in
+# beside opencv-python-headless); these are its and supervision's other needs.
+supervision==0.34.3
+av==18.1.1
+rich>=13.0.0
+jsonargparse>=4.48.0,<5
+docstring-parser>=0.17
 
 torch==2.6.0
 torchvision==0.21.0

@@ -38,6 +38,12 @@ STACK_SERVICES = [
     "vision-detection",
     "vision-grounding-dino",
     "vision-yolox",
+    "vision-video",
+]
+DETECTOR_CARD_SERVICES = ("vision-detection", "vision-grounding-dino", "vision-yolox", "vision-video")
+DETECTOR_REQUIREMENTS = [
+    ROOT / "services" / name / "requirements.txt"
+    for name in ("vision-detection", "vision-grounding-dino", "vision-yolox")
 ]
 
 
@@ -88,7 +94,9 @@ def test_render_points_vision_models_at_localhost():
     rendered = render_registry.render(registry, STACK_SERVICES)
 
     assert set(rendered["services"]) == set(STACK_SERVICES)
-    assert {entry["service"] for entry in rendered["models"].values()} == set(STACK_SERVICES)
+    # vision-video serves gateway routes, not registry models.
+    assert {entry["service"] for entry in rendered["models"].values()} == set(STACK_SERVICES) - {"vision-video"}
+    assert rendered["services"]["vision-video"]["base_url"] == "http://127.0.0.1:8128"
     for required in ("pp-ocr-v4", "rtdetr-r50vd", "yolox-s", "grounding-dino", "vision-planner"):
         assert required in rendered["models"]
     assert rendered["models"]["pp-ocr-v4"]["endpoint"] == "http://127.0.0.1:8120/generate/ocr/paddle"
@@ -130,7 +138,7 @@ def test_gpu003_policy_keeps_stack_on_cards_2_and_3():
     for name in STACK_SERVICES:
         assert set(workloads[name].allowed_gpu_uuids) <= {CARD_2, CARD_3}, name
     assert workloads["vision-planner"].allowed_gpu_uuids == workloads["vision-ocr"].allowed_gpu_uuids == (CARD_2,)
-    for name in ("vision-detection", "vision-grounding-dino", "vision-yolox"):
+    for name in DETECTOR_CARD_SERVICES:
         assert workloads[name].allowed_gpu_uuids == (CARD_3,)
 
 
@@ -153,7 +161,7 @@ def test_gpu003_planner_and_ocr_share_card_2():
 
 def test_gpu003_detectors_share_card_3():
     rows = [gpu_ownership.GpuProcess(CARD_3, 21, "/gpt-lab/long/computer-vision/envs/vision-detection/bin/python", 3000)]
-    for target in ("vision-detection", "vision-grounding-dino", "vision-yolox"):
+    for target in DETECTOR_CARD_SERVICES:
         report = gpu_ownership.check_gpu_ownership(POLICY, rows, target, ALL_CARDS)
         assert report.blocking_pids == (), target
 
@@ -166,3 +174,29 @@ def test_gpu003_foreign_process_on_stack_card_blocks_start():
     rows = [gpu_ownership.GpuProcess(CARD_3, 32, "/gpt-lab/long/computer-vision/envs/vision-ocr/bin/python", 2000)]
     report = gpu_ownership.check_gpu_ownership(POLICY, rows, "vision-yolox", ALL_CARDS)
     assert report.blocking_pids == (32,)
+
+
+def _pins(path: Path) -> dict[str, str]:
+    lines = (line.split("#")[0].strip() for line in path.read_text().splitlines())
+    pins = {}
+    for line in filter(None, lines):
+        name = line.split("=")[0].split(">")[0].split("<")[0].strip().lower()
+        pins[name] = line[len(name):]
+    return pins
+
+
+@pytest.mark.parametrize("requirements", DETECTOR_REQUIREMENTS, ids=lambda p: p.parent.name)
+def test_detector_requirements_match_the_env_y0_upgraded(requirements):
+    # The vision-detection env runs vision-video too: trackers 2.7.2 needs numpy>=2.0.2,
+    # and `setup` must not put numpy back to 1.26.4 under it.
+    pins = _pins(requirements)
+    assert pins["numpy"] == "==2.2.6"
+    assert pins["supervision"] == "==0.34.3"
+    assert pins["av"] == "==18.1.1"
+    assert pins["rich"] == ">=13.0.0"
+    assert pins["jsonargparse"] == ">=4.48.0,<5"
+    assert pins["docstring-parser"] == ">=0.17"
+    # trackers is installed --no-deps by setup: as a requirement it would pull
+    # opencv-python in beside opencv-python-headless.
+    assert "trackers" not in pins
+

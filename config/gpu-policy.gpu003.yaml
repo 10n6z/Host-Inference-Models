@@ -40,6 +40,13 @@ workloads:
       - vision-detection
       - yolox
     co_residency_group: vision-gpu-3
+  vision-video:
+    allowed_gpu_uuids:
+      - GPU-0279c0e8-8327-de05-c0f7-2ae0e9d2b21d # card 3
+    allowed_process_patterns:
+      - vision-detection
+      - vision-video
+    co_residency_group: vision-gpu-3
   agent-distillation:
     allowed_gpu_uuids:
       - GPU-f81c76bf-74e1-b8a6-e281-5b50b2040658 # card 0

@@ -8,8 +8,8 @@
 #
 # gpu003 profile (docs/computer-vision/gpu003-conda.md): each GPU service runs on
 # the card config/gpu-policy.gpu003.yaml gives it (planner LLM + OCR on card 2,
-# the three detectors on card 3); the document rasterizer and the gateway run on
-# CPU. Everything binds 127.0.0.1; reach the gateway through an SSH tunnel. The
+# the three detectors and vision-video on card 3); the document rasterizer and the
+# gateway run on CPU. Everything binds 127.0.0.1; reach the gateway through an SSH tunnel. The
 # backends accept only requests carrying BACKEND_API_KEY, which the gateway sends.
 # The planner listens on a Unix socket in a mode-0700 directory instead: vLLM's
 # key check skips its routes outside /v1 (e.g. /invocations).
@@ -40,14 +40,15 @@ service() {
     vision-detection) echo "vision-detection 8121" ;;
     vision-grounding-dino) echo "vision-detection 8124" ;;
     vision-yolox) echo "vision-detection 8125" ;;
+    vision-video) echo "vision-detection 8128" ;;
     document-rasterizer) echo "document-rasterizer 8130" ;;
     model-gateway) echo "model-gateway 9000" ;;
     *) return 1 ;;
   esac
 }
-# Services with models in the gateway registry. Start order: the planner claims
-# its vLLM memory share before OCR loads.
-MODELS=(vision-planner vision-ocr vision-detection vision-grounding-dino vision-yolox)
+# Services in the gateway registry (vision-video has routes, not models). Start
+# order: the planner claims its vLLM memory share before OCR loads.
+MODELS=(vision-planner vision-ocr vision-detection vision-grounding-dino vision-yolox vision-video)
 ORDER=("${MODELS[@]}" document-rasterizer model-gateway)
 
 port() { local s; s="$(service "$1")"; echo "${s#* }"; }
@@ -107,6 +108,9 @@ cmd_setup() {
   make_env vision-detection 3.11 -r "$s/vision-detection/requirements.txt" \
     -r "$s/vision-grounding-dino/requirements.txt" -r "$s/vision-yolox/requirements.txt"
   "$ENVS/vision-detection/bin/python" -m pip install --no-deps --no-build-isolation "yolox==0.3.0"
+  # vision-video's tracker. --no-deps: it requires opencv-python, which would sit
+  # beside opencv-python-headless; its other requirements are in the files above.
+  "$ENVS/vision-detection/bin/python" -m pip install --no-deps "trackers==2.7.2"
   # Versions from docs/computer-vision-model-lock.yaml. The PyPI vllm/torch wheels are
   # CUDA 13 builds (driver >= 580), as is gpu004's pip freeze; the cu129 builds run on
   # gpu003's driver 550 through CUDA 12 minor-version compatibility.
