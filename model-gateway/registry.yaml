@@ -90,6 +90,12 @@ services:
     name: vision-yolox
     family: vision-yolox
     base_url: http://vision-yolox:8125
+  # Uploaded-video analysis (PyAV -> yolox-s -> ByteTrack). No models: the gateway
+  # routes /videos/{asset_id}/... here, with JWT task video-analysis.
+  vision-video:
+    name: vision-video
+    family: vision-video
+    base_url: http://vision-video:8128
   vision-grounding-dino:
     name: vision-grounding-dino
     family: vision-grounding-dino

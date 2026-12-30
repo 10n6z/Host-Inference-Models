@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import time
@@ -728,6 +729,80 @@ def get_document_page(
 ):
     page_path = _resolve_page_path(claims.tenant_id, asset_id, page_index)
     return FileResponse(page_path, media_type="image/png")
+
+
+VIDEO_TASK = "video-analysis"
+VIDEO_MODEL_ID = "yolox-s"
+# Asset ids are uuid4 hex (assets.py); anything else can't name an asset and must
+# not reach the backend URL.
+_ASSET_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
+def _video_failed(asset_id: str, error_type: str, message: str, status_code: int) -> JSONResponse:
+    payload = build_failed_response(
+        model=VIDEO_MODEL_ID,
+        service="vision-video",
+        family="vision-video",
+        error_type=error_type,
+        message=message,
+        request_id=asset_id,
+    )
+    return JSONResponse(status_code=status_code, content=payload)
+
+
+async def _call_vision_video(method: str, asset_id: str, path: str, claims: GatewayClaims, **kwargs):
+    """Call vision-video for the token's tenant; a JSONResponse on any failure.
+    Every 404 (missing, or another tenant's) is the same UnknownAsset reply."""
+    if not _ASSET_ID.fullmatch(asset_id):
+        return _unknown_asset_response(asset_id)
+    service = _registry_services().get("vision-video") or {}
+    base_url = str(service.get("base_url", "")).rstrip("/")
+    if not base_url:
+        return _video_failed(asset_id, "ServiceUnavailable", "vision-video is not in the registry.", 503)
+    try:
+        async with httpx.AsyncClient(timeout=GATEWAY_TIMEOUT_SECONDS, trust_env=False) as client:
+            upstream = await getattr(client, method)(
+                f"{base_url}/videos/{asset_id}/{path}",
+                params={"tenant_id": claims.tenant_id},
+                headers=backend_headers(),
+                **kwargs,
+            )
+    except httpx.TimeoutException:
+        return _video_failed(asset_id, "ServiceUnavailable", "vision-video timed out.", 504)
+    except httpx.RequestError as exc:
+        return _video_failed(asset_id, "ServiceUnavailable", f"Could not reach vision-video: {exc}", 503)
+    if upstream.status_code == 404:
+        return _unknown_asset_response(asset_id)
+    if upstream.status_code != 200:
+        try:
+            body = upstream.json()
+        except ValueError:
+            body = {}
+        code = body.get("code") if isinstance(body, dict) else None
+        message = body.get("message") if isinstance(body, dict) else None
+        status = upstream.status_code if upstream.status_code < 500 else 502
+        return _video_failed(asset_id, str(code or "InferenceError"), str(message or "vision-video failed."), status)
+    return upstream
+
+
+@app.post("/videos/{asset_id}/analyze")
+async def analyze_video(asset_id: str, body: dict, claims: GatewayClaims = Depends(require_gateway_scope)):
+    require_model_scope(claims, VIDEO_TASK, str(body.get("model") or VIDEO_MODEL_ID))
+    forward = {key: value for key, value in body.items() if key != "tenant_id"}
+    upstream = await _call_vision_video("post", asset_id, "analyze", claims, json=forward)
+    if isinstance(upstream, JSONResponse):
+        return upstream
+    return upstream.json()
+
+
+@app.get("/videos/{asset_id}/frames/{index}")
+async def get_video_frame(asset_id: str, index: int, claims: GatewayClaims = Depends(require_gateway_scope)):
+    if VIDEO_TASK not in claims.permitted_tasks:
+        raise GatewayAuthError(403, "GATEWAY_SCOPE_DENIED")
+    upstream = await _call_vision_video("get", asset_id, f"frames/{index}", claims)
+    if isinstance(upstream, JSONResponse):
+        return upstream
+    return Response(content=upstream.content, media_type="image/png")
 
 
 COMMERCIAL_PLANNER_URL = os.getenv("COMMERCIAL_PLANNER_URL", "http://commercial-planner:8127")

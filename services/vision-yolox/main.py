@@ -158,17 +158,22 @@ def _letterbox_bgr(image: Image.Image, input_size: tuple[int, int]) -> tuple[np.
 def detect(payload: DetectRequest) -> DetectionResponse:
     image = _decode_image(payload.image)
     _load_model()
+    return DetectionResponse(detections=detect_batch([image], payload.confidence_threshold)[0])
+
+
+def detect_batch(images: list[Image.Image], confidence_threshold: float) -> list[list[Detection]]:
+    """One forward pass over RGB images; one detection list per image, in its pixels.
+    services/vision-video calls this with 8 video frames at a time."""
     torch = _model_state["torch"]
     model = _model_state["model"]
     device = _model_state["device"]
     postprocess = _model_state["postprocess"]
 
-    width, height = image.width, image.height
-    tensor_input, ratio = _letterbox_bgr(image, INPUT_SIZE)
+    letterboxed = [_letterbox_bgr(image, INPUT_SIZE) for image in images]
 
     with _metrics.observe_inference(MODEL_NAME):
         try:
-            batch = torch.from_numpy(tensor_input).unsqueeze(0).to(device)
+            batch = torch.from_numpy(np.stack([tensor for tensor, _ in letterboxed])).to(device)
             with torch.inference_mode():
                 raw_output = model(batch)
                 # postprocess() mutates its input tensor in place (upstream
@@ -178,38 +183,45 @@ def detect(payload: DetectRequest) -> DetectionResponse:
                 results = postprocess(
                     raw_output,
                     len(COCO_CLASSES),
-                    conf_thre=float(payload.confidence_threshold),
+                    conf_thre=float(confidence_threshold),
                     nms_thre=NMS_THRESHOLD,
                 )
         except Exception as exc:  # pragma: no cover
             logger.exception("yolox inference failed")
             raise HTTPException(status_code=500, detail="detection inference failed") from exc
 
+    return [
+        _detections(result, ratio, image.width, image.height)
+        for image, (_, ratio), result in zip(images, letterboxed, results)
+    ]
+
+
+def _detections(result: Any, ratio: float, width: int, height: int) -> list[Detection]:
     detections: list[Detection] = []
-    result = results[0] if results else None
-    if result is not None:
-        for row in result.tolist():
-            x0, y0, x1, y1, obj_conf, class_conf, class_idx = row
-            confidence = float(obj_conf) * float(class_conf)
-            if not (0.0 <= confidence <= 1.0):
-                continue
-            label_name = COCO_CLASSES[int(class_idx)] if 0 <= int(class_idx) < len(COCO_CLASSES) else None
-            if not label_name:
-                continue
-            x = max(0.0, min(x0 / ratio, width))
-            y = max(0.0, min(y0 / ratio, height))
-            w = max(0.0, min(x1 / ratio, width) - x)
-            h = max(0.0, min(y1 / ratio, height) - y)
-            if w <= 0 or h <= 0:
-                continue
-            detections.append(
-                Detection(
-                    label=label_name,
-                    confidence=confidence,
-                    box=DetectionBox(x=x, y=y, width=w, height=h),
-                )
+    if result is None:
+        return detections
+    for row in result.tolist():
+        x0, y0, x1, y1, obj_conf, class_conf, class_idx = row
+        confidence = float(obj_conf) * float(class_conf)
+        if not (0.0 <= confidence <= 1.0):
+            continue
+        label_name = COCO_CLASSES[int(class_idx)] if 0 <= int(class_idx) < len(COCO_CLASSES) else None
+        if not label_name:
+            continue
+        x = max(0.0, min(x0 / ratio, width))
+        y = max(0.0, min(y0 / ratio, height))
+        w = max(0.0, min(x1 / ratio, width) - x)
+        h = max(0.0, min(y1 / ratio, height) - y)
+        if w <= 0 or h <= 0:
+            continue
+        detections.append(
+            Detection(
+                label=label_name,
+                confidence=confidence,
+                box=DetectionBox(x=x, y=y, width=w, height=h),
             )
-    return DetectionResponse(detections=detections)
+        )
+    return detections
 
 
 def _decode_image(b64: str) -> Image.Image:

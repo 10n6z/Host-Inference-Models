@@ -11,6 +11,7 @@ there. `scripts/cv-conda-stack.sh` replaces `docker compose` for this stack.
 | `vision-detection` | `rtdetr-r50vd` | `vision-detection` | 3 | 8121 |
 | `vision-grounding-dino` (OWLv2) | `grounding-dino` | `vision-detection` | 3 | 8124 |
 | `vision-yolox` | `yolox-s` | `vision-detection` | 3 | 8125 |
+| `vision-video` (PyAV + `yolox-s` + ByteTrack) | — (gateway `/videos/...` routes) | `vision-detection` | 3 | 8128 |
 | `document-rasterizer` (PDF/TIFF pages) | — | `document-rasterizer` | CPU | 8130 |
 | `model-gateway` | — | `model-gateway` | CPU | 9000 |
 
@@ -23,7 +24,7 @@ policy. Every port binds `127.0.0.1` only.
 ### Only the gateway can call the backends
 
 Other local accounts on gpu003 can reach every `127.0.0.1` port, so each
-backend (ports 8120-8125 and the document rasterizer on 8130) requires a shared
+backend (ports 8120-8125, vision-video on 8128 and the document rasterizer on 8130) requires a shared
 key, `BACKEND_API_KEY` in `backend.env`, that only this account can read. The
 gateway sends it as `Authorization: Bearer <key>` on every backend call; a call
 without it gets `401`. Only `/health` stays open, so `status` and health
@@ -115,3 +116,12 @@ then call the gateway as in the README: `GET /models`, and `POST /generate`
 with `{"model": "pp-ocr-v4", "input": {"image": "<base64>"}}` (OCR returns
 `words`) or `{"model": "rtdetr-r50vd", "input": {"image": "<base64>"}}`
 (detection returns `detections`).
+
+Video goes through `vision-video`: upload the clip with `POST /assets`
+(multipart `file`, at most 100 MB), then `POST /videos/<asset id>/analyze`
+with `{"mode": "track"}` (or `"keyframes"`) and a token whose tasks include
+`video-analysis` and whose models include `yolox-s`. It decodes at most 120 s
+of H.264/H.265/VP8/VP9/AV1, at 30 fps (every frame of a slower source), and
+returns the tracked detections per frame; `GET /videos/<asset id>/frames/<index>`
+returns one analysed frame as PNG. The contract is GPT-Lab-Sandbox's
+`docs/superpowers/specs/2026-10-27-yolox-video-analysis-design.md` §4.
