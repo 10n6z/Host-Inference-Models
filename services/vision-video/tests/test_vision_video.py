@@ -1,7 +1,6 @@
 """vision-video against clips synthesized with PyAV and a fake detector (no GPU, no YOLOX)."""
 import importlib.util
 import io
-import json
 import sys
 from fractions import Fraction
 from pathlib import Path
@@ -144,6 +143,8 @@ def test_60_fps_source_is_sampled_down_to_30(client, square_clip_60fps):
     body = _track(client, square_clip_60fps)
     assert body["video"]["effective_fps"] == 30.0
     assert body["video"]["sampled_frames"] == 120
+    # Every other native frame: sampled frame N is native frame 2N, at N / 30 s.
+    assert all(f["ts"] == pytest.approx(f["index"] / 30, abs=1e-3) for f in body["frames"])
 
 
 def test_40_fps_source_is_analysed_at_30_not_above(client, assets):
@@ -174,21 +175,20 @@ def _write_vfr_clip(assets: Path, name: str) -> list[float]:
     return times
 
 
-def test_variable_frame_rate_frames_match_their_ts_and_the_frame_endpoint(client, assets):
+def test_variable_frame_rate_clip_analyses_every_native_frame_once(client, assets):
+    # Every stretch is at or below 30 fps, so every native frame is analysed once,
+    # at its own timestamp, and the frame endpoint returns that same picture.
     times = _write_vfr_clip(assets, "vfr")
     body = _track(client, "vfr")
-    fps = body["video"]["effective_fps"]
-    assert fps < 30  # 150 frames over 7 s
-    for frame in body["frames"][::7]:
-        x = frame["detections"][0]["box"]["x"]
-        # The frame endpoint returns the picture that was analysed ...
-        image = Image.open(io.BytesIO(_frame(client, "vfr", frame["index"]).content))
+    assert body["video"]["sampled_frames"] == len(times) == 150
+    for frame in body["frames"]:
+        index = frame["index"]
+        assert frame["ts"] == pytest.approx(times[index], abs=2e-3)
+        assert frame["detections"][0]["box"]["x"] == pytest.approx(_square_x(index, 640), abs=3)
+    for index in (0, 59, 60, 75, 89, 90, 149):
+        image = Image.open(io.BytesIO(_frame(client, "vfr", index).content))
         xs = np.nonzero(np.asarray(image.convert("L"))[100 + SQUARE // 2] > 128)[0]
-        assert xs.min() == pytest.approx(x, abs=3)
-        # ... and it is the native frame shown at ts: within one 30 fps frame before
-        # it, or the next frame after it (the widest gap is 0.1 s).
-        shown = [t for i, t in enumerate(times) if abs(_square_x(i, 640) - x) <= 3]
-        assert any(frame["ts"] - 1 / 30 <= t <= frame["ts"] + 0.1 + 1e-6 for t in shown), frame
+        assert xs.min() == pytest.approx(_square_x(index, 640), abs=3), index
 
 
 def test_25_fps_source_uses_every_native_frame(client, square_clip_25fps):
@@ -355,12 +355,6 @@ def test_frame_endpoint_404s_before_analyze_and_past_the_end(client, square_clip
 def test_frame_endpoint_404s_for_another_tenant(client, square_clip):
     _analyze(client, square_clip, mode="track")
     assert _frame(client, square_clip, 0, tenant="tenant-b").status_code == 404
-
-
-def test_analyze_records_the_sampling_next_to_the_asset(client, assets, square_clip_60fps):
-    _analyze(client, square_clip_60fps, mode="track")
-    sidecar = json.loads((assets / TENANT / f"{square_clip_60fps}-video.json").read_text())
-    assert sidecar == {"effective_fps": 30.0, "sampled_frames": 120}
 
 
 def test_backend_key_is_required(client, square_clip, monkeypatch):

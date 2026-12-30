@@ -32,7 +32,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from trackers import ByteTrackTracker
 
-from sampling import VideoError, VideoInfo, frame_png, plan_sampling, probe, sample_frames
+from sampling import VideoError, VideoInfo, frame_png, probe, sample_frames
 from vision_backend_auth import require_backend_key
 from vision_common_metrics import VISION_METRICS_CONTENT_TYPE, build_vision_metrics
 
@@ -143,45 +143,41 @@ def _tracked_detections(tracker: ByteTrackTracker, detections, scale: float) -> 
     return sorted(out, key=lambda d: d["track_id"])
 
 
-def _track(path: Path, request: AnalyzeRequest, info: VideoInfo, effective_fps: float) -> tuple[int, dict]:
+def _track(sampled, request: AnalyzeRequest, info: VideoInfo, effective_fps: float) -> dict:
     tracker = ByteTrackTracker(frame_rate=effective_fps)
     frames: list[dict] = []
-    batch: list[tuple[int, object]] = []
-    sampled = 0
+    batch: list[tuple[int, float, object]] = []
 
     def flush() -> None:
-        results = detect_batch([image for _, image in batch], request.conf)
-        for (index, image), detections in zip(batch, results):
+        results = detect_batch([image for _, _, image in batch], request.conf)
+        for (index, ts, image), detections in zip(batch, results):
             tracked = _tracked_detections(tracker, detections, info.width / image.width)
             if tracked:
-                frames.append({"index": index, "ts": round(index / effective_fps, 4), "detections": tracked})
+                frames.append({"index": index, "ts": round(ts, 4), "detections": tracked})
         batch.clear()
 
-    for index, image in sample_frames(path, request.sample_fps, request.max_frames):
-        batch.append((index, image))
-        sampled = index + 1
+    for item in sampled:
+        batch.append(item)
         if len(batch) == BATCH:
             flush()
     if batch:
         flush()
-    return sampled, {"frames": frames}
+    return {"frames": frames}
 
 
-def _keyframes(path: Path, request: AnalyzeRequest, effective_fps: float) -> tuple[int, dict]:
+def _keyframes(sampled) -> dict:
     # Frame 0, then each frame that differs from the last kept one by >= 0.15;
     # the 8 with the highest change score (frame 0 scores 1.0, so it stays first).
     kept: list[dict] = []
     last = None
-    sampled = 0
-    for index, image in sample_frames(path, request.sample_fps, request.max_frames):
-        sampled = index + 1
+    for index, ts, image in sampled:
         grey = np.asarray(image.convert("L"), dtype=np.float32) / 255.0
         score = 1.0 if last is None else float(np.abs(grey - last).mean())
         if last is None or score >= KEYFRAME_CHANGE:
-            kept.append({"index": index, "ts": round(index / effective_fps, 4), "change_score": round(score, 4)})
+            kept.append({"index": index, "ts": round(ts, 4), "change_score": round(score, 4)})
             last = grey
     kept.sort(key=lambda k: -k["change_score"])
-    return sampled, {"keyframes": kept[:MAX_KEYFRAMES]}
+    return {"keyframes": kept[:MAX_KEYFRAMES]}
 
 
 @app.post("/videos/{asset_id}/analyze")
@@ -190,12 +186,20 @@ def analyze(asset_id: str, request: AnalyzeRequest, tenant_id: str = Query(..., 
     started = time.perf_counter()
     with _metrics.observe_inference(MODEL_ID):
         info = probe(path)  # duration and codec bounds, before any frame is decoded
-        effective_fps = plan_sampling(info.fps, request.sample_fps)
+        # The tracker's rate: the request, capped at the source's nominal rate.
+        effective_fps = min(request.sample_fps, info.nominal_fps)
+        pts: list[int] = []
+
+        def sampled():
+            for index, (frame_pts, ts, image) in enumerate(sample_frames(path, request.sample_fps, request.max_frames)):
+                pts.append(frame_pts)
+                yield index, ts, image
+
         if request.mode == "keyframes":
-            sampled, result = _keyframes(path, request, effective_fps)
+            result = _keyframes(sampled())
         else:
-            sampled, result = _track(path, request, info, effective_fps)
-    _sidecar(path).write_text(json.dumps({"effective_fps": effective_fps, "sampled_frames": sampled}))
+            result = _track(sampled(), request, info, effective_fps)
+    _sidecar(path).write_text(json.dumps({"pts": pts}))
     return {
         "status": "completed",
         "video": {
@@ -204,7 +208,7 @@ def analyze(asset_id: str, request: AnalyzeRequest, tenant_id: str = Query(..., 
             "width": info.width,
             "height": info.height,
             "effective_fps": round(effective_fps, 3),
-            "sampled_frames": sampled,
+            "sampled_frames": len(pts),
         },
         **result,
         "provenance": {
@@ -225,9 +229,9 @@ def frame(asset_id: str, index: int, tenant_id: str = Query(..., min_length=1)) 
     if not sidecar.is_file():
         raise _not_found()  # analyze has not run on this asset
     sampling = json.loads(sidecar.read_text())
-    if not 0 <= index < sampling["sampled_frames"]:
+    if not 0 <= index < len(sampling["pts"]):
         raise _not_found()
-    png = frame_png(path, index / sampling["effective_fps"])
+    png = frame_png(path, sampling["pts"][index])
     if png is None:
         raise _not_found()
     return Response(content=png, media_type="image/png")

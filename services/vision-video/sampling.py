@@ -7,6 +7,7 @@ frames stay in memory; nothing is written to disk.
 from __future__ import annotations
 
 import io
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
@@ -17,6 +18,8 @@ from PIL import Image
 MAX_DURATION_S = 120.0
 ALLOWED_CODECS = frozenset({"h264", "hevc", "vp8", "vp9", "av1"})
 LONG_SIDE = 640
+MAX_NOMINAL_FPS = 120  # above this a container's frame rate is a time base, not a rate
+PTS_SLACK_S = 0.001  # container timestamp rounding
 
 
 class VideoError(Exception):
@@ -34,21 +37,10 @@ def _too_long() -> VideoError:
 class VideoInfo:
     duration_s: float | None
     fps: float
+    nominal_fps: float
     width: int
     height: int
     codec: str
-
-
-def plan_sampling(source_fps: float, sample_fps: float) -> float:
-    """effective_fps: never above the request or the source. Sampled frame N is
-    the first frame at or after N / effective_fps seconds, so ts = index / effective_fps."""
-    return min(sample_fps, source_fps)
-
-
-def _slot_pts(stream, start: int, fps: float, ts: float) -> float:
-    """Lowest pts of the frame that shows ts seconds from the first frame: half a
-    native frame of slack absorbs rounding in the container's timestamps."""
-    return start + int(ts / stream.time_base) - 0.5 / fps / stream.time_base
 
 
 def _open(path: Path):
@@ -79,7 +71,9 @@ def _probe(container, stream) -> VideoInfo:
     rate = stream.average_rate or stream.guessed_rate
     if not rate or not stream.width or not stream.height:
         raise VideoError(422, "UNDECODABLE_VIDEO", "the video stream has no frame rate or size")
-    return VideoInfo(duration, float(rate), stream.width, stream.height, codec)
+    nominal = stream.guessed_rate
+    nominal_fps = float(nominal) if nominal and nominal <= MAX_NOMINAL_FPS else float(rate)
+    return VideoInfo(duration, float(rate), nominal_fps, stream.width, stream.height, codec)
 
 
 def probe(path: Path) -> VideoInfo:
@@ -93,45 +87,45 @@ def _scaled_size(width: int, height: int) -> tuple[int, int]:
     return max(1, round(width * scale)), max(1, round(height * scale))
 
 
-def sample_frames(path: Path, sample_fps: float, max_frames: int) -> Iterator[tuple[int, Image.Image]]:
-    """Yield (sampled index, RGB frame with a long side of at most 640 px)."""
+def sample_frames(path: Path, sample_fps: float, max_frames: int) -> Iterator[tuple[int, float, Image.Image]]:
+    """Yield (pts, seconds from the stream start, RGB frame with a long side of at
+    most 640 px) for native frames at most sample_fps apart: a frame is kept when
+    it reaches the next 1/sample_fps slot, so a slower stretch keeps every frame
+    and no frame is used twice."""
     container, stream = _open(path)
     with container:
         info = _probe(container, stream)
-        effective_fps = plan_sampling(info.fps, sample_fps)
         size = _scaled_size(info.width, info.height)
         start = stream.start_time or 0
-        index = 0
+        interval = 1.0 / sample_fps
+        next_slot = 0.0
+        kept = 0
         try:
             for frame in container.decode(stream):
                 if frame.pts is None:
                     continue
-                if (frame.pts - start) * stream.time_base > MAX_DURATION_S:
+                ts = float((frame.pts - start) * stream.time_base)
+                if ts > MAX_DURATION_S:
                     raise _too_long()
-                image = None
-                while frame.pts >= _slot_pts(stream, start, info.fps, index / effective_fps):
-                    if image is None:
-                        image = frame.to_image(width=size[0], height=size[1])
-                    yield index, image
-                    index += 1
-                    if index >= max_frames:
-                        return
+                if ts < next_slot - PTS_SLACK_S:
+                    continue
+                yield frame.pts, ts, frame.to_image(width=size[0], height=size[1])
+                kept += 1
+                if kept >= max_frames:
+                    return
+                next_slot = (math.floor((ts + PTS_SLACK_S) / interval) + 1) * interval
         except av.FFmpegError as exc:
             raise VideoError(422, "UNDECODABLE_VIDEO", "the video can't be decoded") from exc
 
 
-def frame_png(path: Path, ts: float) -> bytes | None:
-    """PNG, at source resolution, of the first frame at or after ts seconds from the
-    first frame; None past the end."""
+def frame_png(path: Path, pts: int) -> bytes | None:
+    """PNG, at source resolution, of the first frame at or after pts; None past the end."""
     container, stream = _open(path)
     with container:
-        info = _probe(container, stream)
-        start = stream.start_time or 0
-        target = _slot_pts(stream, start, info.fps, ts)
         try:
-            container.seek(int(target), stream=stream, backward=True, any_frame=False)
+            container.seek(pts, stream=stream, backward=True, any_frame=False)
             for frame in container.decode(stream):
-                if frame.pts is not None and frame.pts >= target:
+                if frame.pts is not None and frame.pts >= pts:
                     buffer = io.BytesIO()
                     frame.to_image().save(buffer, format="PNG")
                     return buffer.getvalue()
