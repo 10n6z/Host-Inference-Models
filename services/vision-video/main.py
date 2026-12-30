@@ -22,6 +22,7 @@ import importlib.util
 import json
 import logging
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -64,6 +65,9 @@ def _yolox_runner():
             path = Path(__file__).resolve().parent.parent / "vision-yolox" / "main.py"
             spec = importlib.util.spec_from_file_location("vision_yolox_runner", path)
             module = importlib.util.module_from_spec(spec)
+            # Registered first: pydantic resolves the runner's postponed annotations
+            # (list[Detection]) through sys.modules[module.__name__].
+            sys.modules[spec.name] = module
             spec.loader.exec_module(module)
             module._load_model()
             _runner = module
